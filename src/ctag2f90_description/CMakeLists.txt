@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(ctag2f90_description)
+find_package(ament_cmake REQUIRED)
+install(DIRECTORY urdf meshes launch rviz DESTINATION share/${PROJECT_NAME})
+install(FILES LICENSE asset_provenance.json DESTINATION share/${PROJECT_NAME})
+ament_package()

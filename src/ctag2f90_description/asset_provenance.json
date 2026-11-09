@@ -1,0 +1,35 @@
+{
+  "repository": "https://github.com/fiveages-sim/robot-descriptions-common",
+  "commit": "444d5cf0451e810acd0a0c25c029e71f1bdda1cc",
+  "source_model": "gripper/changingtek_description/xacro/AG2F90-C.xacro",
+  "license": "Apache-2.0 (upstream LICENSE included)",
+  "variant": {
+    "pad": "default",
+    "use_flange": false
+  },
+  "changes": [
+    "Expanded Xacro; package-local relative paths",
+    "GLB scene geometry baked to STL in metres; original materials omitted",
+    "Internal names prefixed gripper_; primary gripper_joint retained"
+  ],
+  "limitations": [
+    "Mimic model approximates the adaptive mechanism; not contact-validated",
+    "Masses, inertias and limits are upstream values, not measured",
+    "Display mapping q=1-raw/9000 rad is an uncalibrated approximation; raw feedback remains authoritative"
+  ],
+  "sources": {
+    "meshes/AG2F90-C/visual/gripper_base.glb": "c29896764f03373d5d2fb3c9a389eae7cff5490572aef16102a84f8368d5236d",
+    "meshes/AG2F90-C/collision/base.stl": "dd895fcdbd3c375459f986391d884dba45f153e56c0f71cca0b58bec5be42249",
+    "meshes/AG2F90-C/visual/link_1.glb": "f2ecf6c320d7ccc35f9867d4206be24a2b0b8b7f84487ee716ad81330770df19",
+    "meshes/AG2F90-C/collision/link_1.stl": "ef605ee8e4e53e5c021de0e994a3043defbdf7b3e7ea634655935c8eadafaf11",
+    "meshes/AG2F90-C/visual/in_link.glb": "967bc6f73dfb063c8a3cb4a1cefa68d44b8a2f764ac72fb7008f684f3ffdd5ff",
+    "meshes/AG2F90-C/collision/in_link.stl": "c9ebfd66e778c3be9a8a4c49bef9f038a251b19edc67da4798ad7a8325cd6622",
+    "meshes/AG2F90-C/visual/up_link.glb": "924b2aa7db371bf402a3a106eb93b7ea23c44a89f3893e6c8450975bb9faa37d",
+    "meshes/AG2F90-C/collision/up_link.stl": "2927a32c3f66c6db0c5212719300d00fe3fe3836491f945a92f34c69aa5daac3",
+    "meshes/AG2F90-C/visual/link_2.glb": "dd707c273a185a80c516d2d9057f7f4a479f9ab61a2fbba182bfaa6f55b06be7",
+    "meshes/AG2F90-C/collision/link_2.stl": "d9fee8ad7cfbf6e8644a6207d5e603992bdcf73322b6720a9e4ed562b04b566f",
+    "meshes/AG2F90-C/visual/pad_link.glb": "8683d2c15b954ddd4ca808637026d4c6fd2600c44c05afc901faecfd1c3614bc",
+    "meshes/AG2F90-C/collision/pad_link.stl": "1c7db97309628dcd4134a3097d6452352a24d69ec220bb9f4b0498ca5cab2abd",
+    "xacro/AG2F90-C.xacro": "2be209ab70ef49043eb32f0f4ae9e23540b0732aabc25c9b102d53bf8995a582"
+  }
+}

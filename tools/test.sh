@@ -11,3 +11,4 @@ colcon test --event-handlers console_direct+
 colcon test-result --verbose
 python -m unittest discover -s tests
 python tests/ros_smoke.py
+python tests/ros_gripper_smoke.py

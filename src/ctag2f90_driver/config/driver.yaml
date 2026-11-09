@@ -1,0 +1,13 @@
+/ctag2f90_driver:
+  ros__parameters:
+    port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+    slave_id: 1
+    baudrate: 115200
+    serial_timeout: 0.3
+    poll_rate: 10.0
+    use_mock_hardware: false
+    enable_motion: false
+    speed_percent: 10
+    torque_percent: 20
+    motion_timeout: 15.0
+    joint_name: gripper_joint

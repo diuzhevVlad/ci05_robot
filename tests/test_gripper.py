@@ -28,6 +28,19 @@ class Port:
 
 
 class ProtocolTest(unittest.TestCase):
+    def test_disabled_or_faulted_drive_never_writes(self):
+        class Device(Gripper):
+            def status(self):
+                return self.state
+        for state in [dict(enabled=0, alarm=0), dict(enabled=1, alarm=8),
+                      dict(enabled=1, alarm=0, position_reached=0, torque_reached=0)]:
+            port = Port(b'')
+            device = Device(port)
+            device.state = state
+            with self.assertRaises(RuntimeError):
+                device.start_move(1000)
+            self.assertEqual(port.written, b'')
+
     def test_real_feedback_packet(self):
         port = Port(bytes.fromhex('01 03 04 00 00 00 00 fa 33'))
         self.assertEqual(Gripper(port).read(1549, 2), [0, 0])
