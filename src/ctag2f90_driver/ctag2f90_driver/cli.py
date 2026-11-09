@@ -18,7 +18,7 @@ def main():
     if args.command != 'move' and args.position is not None:
         parser.error('--position is only supported with move')
     try:
-        with serial.Serial(args.port, 115200, timeout=.3, exclusive=True) as port:
+        with serial.Serial(args.port, 115200, timeout=.3, write_timeout=.3, exclusive=True) as port:
             gripper = Gripper(port, args.slave)
             if args.command == 'status':
                 result = gripper.status()

@@ -1,9 +1,6 @@
-import sys
 import unittest
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from gripper import Gripper
+import time
+from ctag2f90_driver.modbus import Gripper
 
 
 class Port:
@@ -28,6 +25,50 @@ class Port:
 
 
 class ProtocolTest(unittest.TestCase):
+    def test_retarget_is_explicit_and_keeps_drive_checks(self):
+        class Device(Gripper):
+            def status(self):
+                return dict(enabled=1, alarm=0, position_reached=0, torque_reached=0)
+
+            def write(self, address, value):
+                self.writes.append((address, value))
+
+            def exchange(self, function, payload):
+                return bytes.fromhex('01 02 00 02')
+
+            def read(self, address, count=1):
+                return [0, 1000, 10, 20]
+        device = Device(Port(b''))
+        device.writes = []
+        with self.assertRaises(RuntimeError):
+            device.start_move(1000)
+        self.assertEqual(device.writes, [])
+        device.start_move(1000, allow_retarget=True)
+        self.assertEqual(device.writes, [(260, 10), (261, 20), (264, 1)])
+
+    def test_fragmented_response_has_whole_transaction_deadline(self):
+        class SlowPort(Port):
+            def read(self, count):
+                time.sleep(.02)
+                return super().read(count)
+        port = SlowPort(bytes.fromhex('01 03 04 00 00 00 00 fa 33'))
+        with self.assertRaisesRegex(RuntimeError, 'deadline'):
+            Gripper(port, response_timeout=.05).read(1549, 2)
+        self.assertEqual(len(port.written), 8)
+
+    def test_shutdown_during_preparation_never_triggers(self):
+        class Device(Gripper):
+            def status(self):
+                return dict(enabled=1, alarm=0, position_reached=1)
+
+            def write(self, address, value):
+                self.writes.append((address, value))
+        device = Device(Port(b''))
+        device.writes = []
+        with self.assertRaisesRegex(RuntimeError, 'canceled'):
+            device.start_move(1000, cancelled=lambda: bool(device.writes))
+        self.assertEqual(device.writes, [(260, 10)])
+
     def test_disabled_or_faulted_drive_never_writes(self):
         class Device(Gripper):
             def status(self):

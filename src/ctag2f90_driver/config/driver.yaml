@@ -4,9 +4,11 @@
     slave_id: 1
     baudrate: 115200
     serial_timeout: 0.3
+    state_timeout: 0.5
     poll_rate: 10.0
     use_mock_hardware: false
     enable_motion: false
+    allow_retarget: false  # Enable explicitly for continuous slider control.
     speed_percent: 10
     torque_percent: 20
     motion_timeout: 15.0

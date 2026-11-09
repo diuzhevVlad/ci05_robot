@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """CTAG2F90-C Modbus RTU CLI. Default operation is read-only status."""
 import json
+import math
 import struct
 import time
 
@@ -16,12 +17,19 @@ def crc(data):
 
 
 class Gripper:
-    def __init__(self, port, slave=1):
+    def __init__(self, port, slave=1, response_timeout=None):
         self.port, self.slave = port, slave
+        self.timeout = response_timeout if response_timeout is not None else getattr(port, 'timeout', .3)
+        if self.timeout is None or not math.isfinite(self.timeout) or self.timeout <= 0:
+            raise ValueError('A finite positive serial timeout is required')
 
-    def _exact(self, count):
+    def _exact(self, count, deadline):
         data = b''
         while len(data) < count:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError('Modbus transaction deadline exceeded; no automatic retry')
+            self.port.timeout = remaining
             chunk = self.port.read(count - len(data))
             if not chunk:
                 raise RuntimeError('Modbus response timeout; no automatic retry')
@@ -29,20 +37,21 @@ class Gripper:
         return data
 
     def exchange(self, function, payload):
+        deadline = time.monotonic() + self.timeout
         packet = bytes([self.slave, function]) + payload
         self.port.reset_input_buffer()
         wire = packet + crc(packet)
         if self.port.write(wire) != len(wire):
             raise RuntimeError('Incomplete Modbus write')
-        self.port.flush()
-        head = self._exact(2)
+        # Do not tcdrain/flush: it can block indefinitely on a failed serial link.
+        head = self._exact(2, deadline)
         if head[1] & 0x80:
-            response = head + self._exact(3)
+            response = head + self._exact(3, deadline)
         elif head[1] == 3:
-            count = self._exact(1)
-            response = head + count + self._exact(count[0] + 2)
+            count = self._exact(1, deadline)
+            response = head + count + self._exact(count[0] + 2, deadline)
         else:
-            response = head + self._exact(6)
+            response = head + self._exact(6, deadline)
         if crc(response[:-2]) != response[-2:] or response[0] != self.slave:
             raise RuntimeError('Invalid response CRC or slave address')
         if response[1] == (function | 0x80):
@@ -69,20 +78,28 @@ class Gripper:
                 'torque_reached': self.read(1537)[0],
                 'speed_percent': self.read(260)[0], 'torque_percent': self.read(261)[0]}
 
-    def start_move(self, target, speed=10, torque=20):
+    def start_move(self, target, speed=10, torque=20, cancelled=None, allow_retarget=False):
         if not 0 <= target <= 9000 or not 1 <= speed <= 100 or not 1 <= torque <= 100:
             raise ValueError('Position 0..9000, speed/torque 1..100 required')
         initial = self.status()
         if initial['enabled'] != 1 or initial['alarm']:
             raise RuntimeError(f'Drive not ready: {initial}; no reset or enable sent')
-        if not (initial['position_reached'] or initial['torque_reached']):
+        if not allow_retarget and not (initial['position_reached'] or initial['torque_reached']):
             raise RuntimeError('Gripper has not completed its previous motion')
+        def check_cancelled():
+            if cancelled is not None and cancelled():
+                raise RuntimeError('Motion preparation canceled; no trigger sent')
+
+        check_cancelled()
         self.write(260, speed)
+        check_cancelled()
         self.write(261, torque)
+        check_cancelled()
         if self.exchange(16, struct.pack('>HHBHH', 258, 2, 4, 0, target)) != struct.pack('>HH', 258, 2):
             raise RuntimeError('Target acknowledgement mismatch; not triggered')
         if self.read(258, 4) != [0, target, speed, torque]:
             raise RuntimeError('Target readback mismatch; not triggered')
+        check_cancelled()
         self.write(264, 1)
 
     def move(self, target, speed=10, torque=20, timeout=15):

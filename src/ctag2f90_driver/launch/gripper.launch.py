@@ -13,8 +13,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_mock_hardware', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('enable_motion', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('allow_retarget', default_value='false', choices=['true', 'false']),
         Node(package='ctag2f90_driver', executable='ctag2f90_node', name='ctag2f90_driver',
              output='screen', parameters=[str(config), {
                  k: ParameterValue(LaunchConfiguration(k), value_type=bool)
-                 for k in ['use_mock_hardware', 'enable_motion']}]),
+                 for k in ['use_mock_hardware', 'enable_motion', 'allow_retarget']}]),
     ])

@@ -55,8 +55,7 @@ install(TARGETS
 iimt_ros2_driver
   DESTINATION lib/${PROJECT_NAME})
 
-# Export the unchanged vendor ABI declarations for the ros2_control adapter.
-# The adapter loads the original shared library dynamically; it does not copy SDK assets.
+# Keep vendor ABI declarations available for future hardware adapters.
 install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 ament_export_include_directories(include/${PROJECT_NAME})
 

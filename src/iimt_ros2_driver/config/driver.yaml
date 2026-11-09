@@ -30,7 +30,7 @@
     clock_jump_tolerance: 0.1
     diagnostics_period: 1.0
     start_tolerance: 0.02
-    path_tolerance: 3.0
+    path_tolerance: 0.05  # rad, about 2.9 degrees; tune using measured tracking error.
     goal_tolerance: 0.003
     goal_time_tolerance: 2.0
     # Консервативные ограничения CI-05; не сертифицированные пределы производителя.

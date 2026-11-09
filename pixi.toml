@@ -7,6 +7,7 @@ platforms = ["linux-64"]
 [dependencies]
 python = "*"
 pyserial = ">=3.5,<4"
+pyyaml = ">=6,<7"
 cmake = ">=3.20"
 ninja = "*"
 cxx-compiler = "*"
@@ -31,6 +32,7 @@ ros-lyrical-ament-index-python = "*"
 ros-lyrical-robot-state-publisher = "*"
 ros-lyrical-joint-state-publisher-gui = "*"
 ros-lyrical-rviz2 = "*"
+ros-lyrical-rqt-gui-py = "*"
 
 [activation]
 scripts = ["tools/activate.sh"]

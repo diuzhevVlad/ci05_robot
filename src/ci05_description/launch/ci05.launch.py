@@ -30,6 +30,8 @@ def setup(context):
     else:
         config = Path(get_package_share_directory('iimt_ros2_driver')) / 'config/driver.yaml'
         overrides = {'use_mock_hardware': mode == 'mock', 'enable_motion': enabled}
+        if mode == 'mock':
+            overrides['trajectory_advance_ms'] = 0.0  # No controller transport lag in mock.
         if value('robot_ip').strip():
             overrides['robot_ip'] = value('robot_ip').strip()
         nodes.append(Node(package='iimt_ros2_driver', executable='iimt_ros2_driver',

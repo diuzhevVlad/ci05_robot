@@ -1,0 +1,10 @@
+<library path=".">
+  <class name="CTAG2F90" type="ctag2f90_rqt.plugin.GripperPlugin" base_class_type="rqt_gui_py::Plugin">
+    <description>CTAG2F90-C slider-following control, rate limited to 5 commands/s.</description>
+    <qtgui>
+      <group><label>Robot Tools</label></group>
+      <label>CTAG2F90-C</label>
+      <statustip>0 open, 9000 closed; requires an enabled gripper driver.</statustip>
+    </qtgui>
+  </class>
+</library>

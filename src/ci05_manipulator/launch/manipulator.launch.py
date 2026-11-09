@@ -34,6 +34,10 @@ def setup(context):
                                                  ('ctag2f90_driver', 'ctag2f90_node', 'gripper/joint_states')]:
             config = Path(get_package_share_directory(package)) / 'config/driver.yaml'
             overrides = {'enable_motion': enabled, 'use_mock_hardware': mode == 'mock'}
+            if package == 'iimt_ros2_driver' and mode == 'mock':
+                overrides['trajectory_advance_ms'] = 0.0
+            if package == 'ctag2f90_driver':
+                overrides['allow_retarget'] = value('allow_retarget') == 'true'
             nodes.append(Node(package=package, executable=executable, name=package, output='screen',
                               parameters=[str(config), overrides], remappings=[('joint_states', state_topic)]))
         nodes.append(Node(package='ci05_manipulator', executable='joint_states', output='screen'))
@@ -47,6 +51,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='display', choices=['display', 'mock', 'hardware']),
         DeclareLaunchArgument('enable_motion', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('allow_retarget', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('mount_file', default_value=''),
         OpaqueFunction(function=setup),

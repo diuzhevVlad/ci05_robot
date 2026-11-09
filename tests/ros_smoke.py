@@ -53,7 +53,9 @@ def main():
             q = list(latest['joints'].position)
             goal = FollowJointTrajectory.Goal()
             goal.trajectory.joint_names = names
-            for seconds, position in [(0, q), (2, q[:-1] + [q[-1] + .02])]:
+            # This speed exposes accidental hardware pre-roll in an instantaneous
+            # mock: a 320 ms shift would exceed the default 0.05 rad path bound.
+            for seconds, position in [(0, q), (2, q[:-1] + [q[-1] + .6])]:
                 point = JointTrajectoryPoint()
                 point.positions = position
                 point.time_from_start.sec = seconds
