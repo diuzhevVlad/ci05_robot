@@ -1,0 +1,38 @@
+[workspace]
+name = "ci05-robot"
+description = "CI-05 control and description — ROS 2 Lyrical"
+channels = ["https://prefix.dev/robostack-lyrical", "https://prefix.dev/conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = "*"
+pyserial = ">=3.5,<4"
+cmake = ">=3.20"
+ninja = "*"
+cxx-compiler = "*"
+pkg-config = "*"
+colcon-common-extensions = "*"
+ros-lyrical-ament-cmake = "*"
+ros-lyrical-rclcpp = "*"
+ros-lyrical-rclcpp-action = "*"
+ros-lyrical-rclpy = "*"
+ros-lyrical-control-msgs = "*"
+ros-lyrical-trajectory-msgs = "*"
+ros-lyrical-sensor-msgs = "*"
+ros-lyrical-diagnostic-msgs = "*"
+ros-lyrical-rcl-interfaces = "*"
+ros-lyrical-launch-ros = "*"
+ros-lyrical-ros2launch = "*"
+ros-lyrical-ros2action = "*"
+ros-lyrical-ament-index-python = "*"
+ros-lyrical-robot-state-publisher = "*"
+ros-lyrical-joint-state-publisher-gui = "*"
+ros-lyrical-rviz2 = "*"
+
+[activation]
+scripts = ["tools/activate.sh"]
+
+[activation.env]
+CMAKE_GENERATOR = "Ninja"
+CMAKE_BUILD_PARALLEL_LEVEL = "2"
+

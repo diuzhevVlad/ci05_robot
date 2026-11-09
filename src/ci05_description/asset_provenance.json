@@ -1,0 +1,278 @@
+{
+  "status": "provisional_physics_not_validated_in_Isaac",
+  "kinematics": "nominal CI-05; flange at physical mounting face, 109 mm",
+  "visuals": "two-manipulator package DAE, converted to STL in nominal frames; no geometry scaling or warping; DAE materials omitted",
+  "inertias": "copied from two-manipulator package; transformed, not identified",
+  "limits": "copied from two-manipulator package; not independently verified",
+  "collision": "one conservative convex hull per visual link; may fill recesses",
+  "package_rotation_normalization": "1.5708 rad -> pi/2 for frame conversion",
+  "flange": "massless fixed attachment frame; merge fixed joints on import",
+  "gripper": "not included; attach separately to flange after mounting verification",
+  "sources": {
+    "urdf_validation/models/iimt_ci05_nominal_visual.urdf": "2618b8c74c85d1e6d0f6a5055af699f0acf5d5e5ecfab58fe68a5fc753bad174",
+    "IIMT-two-manipulator_setup/ros2_ws/src/iimt_ros2_description/urdf/iimt5.urdf": "616e19dd5166bf1bb20665fc7292145757c3b9b08c8ec9b495d7f8c2c2e09881",
+    "IIMT-two-manipulator_setup/ros2_ws/src/iimt_ros2_description/meshes/iimt5/visual/base_link.dae": "944065d6c6f296c02f42fabaa4dcce3562f1285b9f684d4491fb8ce122fb1ee1",
+    "IIMT-two-manipulator_setup/ros2_ws/src/iimt_ros2_description/meshes/iimt5/visual/shoulder_link.dae": "c6fb35054592d2632dfc83bceb844f92f6f30de5b4edf69d11c086a78d9db85d",
+    "IIMT-two-manipulator_setup/ros2_ws/src/iimt_ros2_description/meshes/iimt5/visual/upper_arm_link.dae": "7c7c20e80619598e2525b674464dbecae7d68535db5b9e5bcd50c4ae3a087bfd",
+    "IIMT-two-manipulator_setup/ros2_ws/src/iimt_ros2_description/meshes/iimt5/visual/fore_arm_link.dae": "0f26190d323107c87b3949eb0d2c24567cf58993cac087f654df13fc363cab16",
+    "IIMT-two-manipulator_setup/ros2_ws/src/iimt_ros2_description/meshes/iimt5/visual/wrist_1_link.dae": "f37767ef67a1e745cef45bb58440d500b4cd118d13445aac05a98a8dacbbcdd4",
+    "IIMT-two-manipulator_setup/ros2_ws/src/iimt_ros2_description/meshes/iimt5/visual/wrist_2_link.dae": "363e1029dd53e84545dca766be5a76918345e17f613323c9c373538d44c8a158",
+    "IIMT-two-manipulator_setup/ros2_ws/src/iimt_ros2_description/meshes/iimt5/visual/wrist_3_link.dae": "d1104f69a15695a38a8ab0ef76ef0bc5f46bbbeea7ce702a2a7d5f4730459d26"
+  },
+  "links": {
+    "base_link": {
+      "package_link": "base_link",
+      "package_frame_in_model_link": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "mass_kg": 1.1424,
+      "collision": {
+        "triangles": 506,
+        "convex_volume_m3": 0.0008130279510954603
+      },
+      "visual_triangles": 7152
+    },
+    "link1": {
+      "package_link": "shoulder_link",
+      "package_frame_in_model_link": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.139
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "mass_kg": 4.7527,
+      "collision": {
+        "triangles": 1524,
+        "convex_volume_m3": 0.002141647894046531
+      },
+      "visual_triangles": 18714
+    },
+    "link2": {
+      "package_link": "upper_arm_link",
+      "package_frame_in_model_link": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          3.2051035714353304e-09,
+          0.0
+        ],
+        [
+          0.0,
+          -3.2051035714353304e-09,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "mass_kg": 9.0173,
+      "collision": {
+        "triangles": 1956,
+        "convex_volume_m3": 0.00751815253815775
+      },
+      "visual_triangles": 58000
+    },
+    "link3": {
+      "package_link": "forearm_link",
+      "package_frame_in_model_link": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          3.2051035714353304e-09,
+          0.0
+        ],
+        [
+          0.0,
+          -3.2051035714353304e-09,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "mass_kg": 3.2477,
+      "collision": {
+        "triangles": 1280,
+        "convex_volume_m3": 0.004508456469540599
+      },
+      "visual_triangles": 31890
+    },
+    "link4": {
+      "package_link": "wrist_1_link",
+      "package_frame_in_model_link": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          3.2051035714353304e-09,
+          4.5832981854232457e-10
+        ],
+        [
+          0.0,
+          -3.2051035714353304e-09,
+          1.0,
+          0.143
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "mass_kg": 1.7863,
+      "collision": {
+        "triangles": 1662,
+        "convex_volume_m3": 0.001041766925972536
+      },
+      "visual_triangles": 16923
+    },
+    "link5": {
+      "package_link": "wrist_2_link",
+      "package_frame_in_model_link": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          6.410207142870661e-09,
+          7.980707483756788e-10
+        ],
+        [
+          0.0,
+          -6.410207142870661e-09,
+          1.0,
+          0.12449999954167018
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "mass_kg": 1.7863,
+      "collision": {
+        "triangles": 1774,
+        "convex_volume_m3": 0.0008900286118139834
+      },
+      "visual_triangles": 16534
+    },
+    "link6": {
+      "package_link": "wrist_3_link",
+      "package_frame_in_model_link": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          3.2051035714353304e-09,
+          7.884555109499702e-10
+        ],
+        [
+          0.0,
+          -3.2051035714353304e-09,
+          1.0,
+          0.10300000079807073
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "mass_kg": 0.42423,
+      "collision": {
+        "triangles": 2110,
+        "convex_volume_m3": 0.0003018738751675059
+      },
+      "visual_triangles": 10338
+    }
+  },
+  "total_mass_kg": 22.15693,
+  "joint_order": [
+    "shoulder_joint",
+    "upper_arm_joint",
+    "forearm_joint",
+    "wrist_1_joint",
+    "wrist_2_joint",
+    "wrist_3_joint"
+  ]
+}
