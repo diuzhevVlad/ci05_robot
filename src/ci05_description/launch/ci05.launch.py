@@ -14,8 +14,6 @@ def setup(context):
 
     mode = value('mode')
     enabled = value('enable_motion').lower() == 'true'
-    if mode == 'hardware' and not value('robot_ip').strip():
-        raise ValueError('Hardware mode requires robot_ip:=<controller address>')
     if mode == 'display' and enabled:
         raise ValueError('Display mode has no motion driver')
     share = Path(get_package_share_directory('ci05_description'))
@@ -26,16 +24,17 @@ def setup(context):
                   parameters=[{'robot_description': description}], output='screen')]
     if mode == 'display':
         nodes.append(Node(package='joint_state_publisher_gui', executable='joint_state_publisher_gui',
-                          parameters=[{'zeros.upper_arm_joint': -1.57079632679,
-                                       'zeros.wrist_1_joint': -1.57079632679,
-                                       'zeros.wrist_2_joint': -1.57079632679}]))
+                          parameters=[{'zeros.joint2': -1.57079632679,
+                                       'zeros.joint4': -1.57079632679,
+                                       'zeros.joint5': -1.57079632679}]))
     else:
         config = Path(get_package_share_directory('iimt_ros2_driver')) / 'config/driver.yaml'
+        overrides = {'use_mock_hardware': mode == 'mock', 'enable_motion': enabled}
+        if value('robot_ip').strip():
+            overrides['robot_ip'] = value('robot_ip').strip()
         nodes.append(Node(package='iimt_ros2_driver', executable='iimt_ros2_driver',
                           name='iimt_ros2_driver', output='screen',
-                          parameters=[str(config), {'robot_ip': value('robot_ip') or '127.0.0.1',
-                                                    'use_mock_hardware': mode == 'mock',
-                                                    'enable_motion': enabled}]))
+                          parameters=[str(config), overrides]))
     if value('rviz').lower() == 'true':
         nodes.append(Node(package='rviz2', executable='rviz2',
                           arguments=['-d', str(share / 'rviz/ci05.rviz')]))
@@ -45,7 +44,8 @@ def setup(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='display', choices=['display', 'mock', 'hardware']),
-        DeclareLaunchArgument('robot_ip', default_value=''),
+        DeclareLaunchArgument('robot_ip', default_value='',
+                              description='Optional override; default from driver.yaml'),
         DeclareLaunchArgument('enable_motion', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
         OpaqueFunction(function=setup),

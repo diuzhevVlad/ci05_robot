@@ -1,7 +1,7 @@
 /iimt_ros2_driver:
   ros__parameters:
     joint_prefix: ""  # Empty preserves the single-arm joint names.
-    robot_ip: "127.0.0.1"
+    robot_ip: "192.168.50.95"  # Левая рука; правая — 192.168.50.163.
     port: 29999
     enable_motion: false
     use_mock_hardware: false

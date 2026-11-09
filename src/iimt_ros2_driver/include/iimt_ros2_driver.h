@@ -70,8 +70,8 @@ private:
   void goal_accepted(const std::shared_ptr<GoalHandle> goal);
   static double seconds(Time now, Time before);
 
-  std::vector<std::string> names_{"shoulder_joint", "upper_arm_joint", "forearm_joint",
-                                  "wrist_1_joint",  "wrist_2_joint",   "wrist_3_joint"};
+  std::vector<std::string> names_{"joint1", "joint2", "joint3",
+                                  "joint4",  "joint5",   "joint6"};
   bool mock_{false}, enabled_{false}, connected_{false}, pending_goal_{false}, motion_sent_{false},
       have_state_{false}, have_send_{false};
   std::string ip_, fault_, feedback_transport_, joint_prefix_;

@@ -141,42 +141,42 @@
     </collision>
   </link>
   <link name="flange" />
-  <joint name="shoulder_joint" type="revolute">
+  <joint name="joint1" type="revolute">
     <parent link="base_link" />
     <child link="link1" />
     <origin xyz="0 0 0" rpy="0 0 0" />
     <axis xyz="0 0 1" />
     <limit lower="-6.2832" upper="6.2832" effort="130" velocity="3.14" />
   </joint>
-  <joint name="upper_arm_joint" type="revolute">
+  <joint name="joint2" type="revolute">
     <parent link="link1" />
     <child link="link2" />
     <origin xyz="0 0 0.139" rpy="1.57079633 0 0" />
     <axis xyz="0 0 1" />
     <limit lower="-2.6167" upper="2.6167" effort="156" velocity="2.6167" />
   </joint>
-  <joint name="forearm_joint" type="revolute">
+  <joint name="joint3" type="revolute">
     <parent link="link2" />
     <child link="link3" />
     <origin xyz="-0.3945 0 0" rpy="0 0 0" />
     <axis xyz="0 0 1" />
     <limit lower="-2.8783" upper="2.8783" effort="95" velocity="3.14" />
   </joint>
-  <joint name="wrist_1_joint" type="revolute">
+  <joint name="joint4" type="revolute">
     <parent link="link3" />
     <child link="link4" />
     <origin xyz="-0.381 0 0" rpy="0 0 0" />
     <axis xyz="0 0 1" />
     <limit lower="-3.0528" upper="3.0528" effort="35" velocity="3.14" />
   </joint>
-  <joint name="wrist_2_joint" type="revolute">
+  <joint name="joint5" type="revolute">
     <parent link="link4" />
     <child link="link5" />
     <origin xyz="0 0 0.143" rpy="1.57079633 0 0" />
     <axis xyz="0 0 1" />
     <limit lower="-3.0528" upper="3.0528" effort="35" velocity="3.14" />
   </joint>
-  <joint name="wrist_3_joint" type="revolute">
+  <joint name="joint6" type="revolute">
     <parent link="link5" />
     <child link="link6" />
     <origin xyz="0 0 0.1245" rpy="-1.57079633 0 0" />

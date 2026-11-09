@@ -9,8 +9,8 @@ source install/local_setup.bash
 # Просмотр
 ros2 launch ci05_description ci05.launch.py
 
-# Левая рука; правая — 192.168.50.163
-ros2 launch ci05_description ci05.launch.py mode:=hardware robot_ip:=192.168.50.95
+# IP — в src/iimt_ros2_driver/config/driver.yaml
+ros2 launch ci05_description ci05.launch.py mode:=hardware
 ```
 
 Движение руки по умолчанию отключено; разрешение — `enable_motion:=true`.

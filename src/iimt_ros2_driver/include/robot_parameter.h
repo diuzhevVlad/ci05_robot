@@ -8,7 +8,7 @@ const double MAX_JOINT_VEL = 10.0/180.0*M_PI;
 const int RECONNECT_RATE = 500;
 const int UPDATE_RATE_ = 100;
 const int MINIMUM_BUFFER_SIZE = 300;
-const std::string joint_name_[ARM_DOF] = {"shoulder_joint","upper_arm_joint","forearm_joint","wrist_1_joint","wrist_2_joint","wrist_3_joint"};
+const std::string joint_name_[ARM_DOF] = {"joint1","joint2","joint3","joint4","joint5","joint6"};
 
 namespace iimt_ros2_driver
 {

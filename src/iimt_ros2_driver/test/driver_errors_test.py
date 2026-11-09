@@ -25,12 +25,12 @@ EXECUTABLE = sys.argv.pop(1)
 NAMES = [
     "right_" + name
     for name in (
-        "shoulder_joint",
-        "upper_arm_joint",
-        "forearm_joint",
-        "wrist_1_joint",
-        "wrist_2_joint",
-        "wrist_3_joint",
+        "joint1",
+        "joint2",
+        "joint3",
+        "joint4",
+        "joint5",
+        "joint6",
     )
 ]
 
@@ -139,7 +139,7 @@ class DriverErrorsTest(unittest.TestCase):
 
     def assert_joint_error(self, message):
         for field in (
-            "joint=right_shoulder_joint",
+            "joint=right_joint1",
             "sdk_axis=1",
             "desired_rad=",
             "actual_rad=",
@@ -151,7 +151,7 @@ class DriverErrorsTest(unittest.TestCase):
 
     def joint_values(self, message):
         match = re.search(
-            r"joint=right_shoulder_joint sdk_axis=1 desired_rad=([-+0-9.e]+) "
+            r"joint=right_joint1 sdk_axis=1 desired_rad=([-+0-9.e]+) "
             r"actual_rad=([-+0-9.e]+) error_rad=([-+0-9.e]+) "
             r"abs_error_rad=([-+0-9.e]+)(?: tolerance_rad=([-+0-9.e]+))?",
             message,

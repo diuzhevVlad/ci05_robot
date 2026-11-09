@@ -21,6 +21,7 @@ class AssetTest(unittest.TestCase):
         self.assertEqual(names - set(children), {'base_link'})
         provenance = json.loads((DESCRIPTION / 'asset_provenance.json').read_text())
         active = robot.findall("joint[@type='revolute']")
+        self.assertEqual([j.get('name') for j in active], [f'joint{i}' for i in range(1, 7)])
         self.assertEqual([j.get('name') for j in active], provenance['joint_order'])
         self.assertEqual(active[-1].find('axis').get('xyz'), '0 0 1')
         self.assertEqual(robot.find("joint[@name='flange_fixed']/origin").get('xyz'), '0 0 0.109')

@@ -268,11 +268,11 @@
   },
   "total_mass_kg": 22.15693,
   "joint_order": [
-    "shoulder_joint",
-    "upper_arm_joint",
-    "forearm_joint",
-    "wrist_1_joint",
-    "wrist_2_joint",
-    "wrist_3_joint"
+    "joint1",
+    "joint2",
+    "joint3",
+    "joint4",
+    "joint5",
+    "joint6"
   ]
 }
