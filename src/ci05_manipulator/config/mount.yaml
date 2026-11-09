@@ -1,0 +1,5 @@
+# flange -> gripper_base, metres and fixed-axis RPY in radians.
+# Nominal direct attachment. Replace with measured adapter transform before
+# using the gripper pose for physical Cartesian targets or collision checks.
+xyz: [0.0, 0.0, 0.0]
+rpy: [0.0, 0.0, 0.0]
