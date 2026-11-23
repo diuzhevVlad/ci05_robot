@@ -11,6 +11,16 @@ from urllib.parse import unquote, urlparse
 import yaml
 
 
+def origin_attributes(pose):
+    vectors = {}
+    for name in ['xyz', 'rpy']:
+        values = pose[name]
+        if len(values) != 3 or not all(math.isfinite(float(v)) for v in values):
+            raise ValueError('Mount ' + name + ' requires three finite numbers')
+        vectors[name] = ' '.join(format(float(v), '.12g') for v in values)
+    return vectors
+
+
 def assemble(arm_share, gripper_share, mount):
     robot = ET.Element('robot', name='ci05_ctag2f90')
     robot.append(ET.Comment('Composed CI-05 + CTAG2F90-C; mount transform is configured separately.'))
@@ -33,27 +43,54 @@ def assemble(arm_share, gripper_share, mount):
         names = [e.get('name') for e in robot.findall(kind)]
         if len(names) != len(set(names)):
             raise ValueError('Duplicate ' + kind + ' name')
-    vectors = {}
-    for name in ['xyz', 'rpy']:
-        values = mount[name]
-        if len(values) != 3 or not all(math.isfinite(float(v)) for v in values):
-            raise ValueError('Mount ' + name + ' requires three finite numbers')
-        vectors[name] = ' '.join(format(float(v), '.12g') for v in values)
+    if 'connector' in mount:
+        mesh_path = (Path(arm_share) / 'meshes/accessories/connector_v2_1.stl').resolve(strict=True)
+        flange = robot.find("link[@name='flange']")
+        pose = origin_attributes(mount['connector'])
+        for kind in ('visual', 'collision'):
+            element = ET.SubElement(flange, kind, name='connector_v2_1')
+            ET.SubElement(element, 'origin', **pose)
+            geometry = ET.SubElement(element, 'geometry')
+            ET.SubElement(geometry, 'mesh', filename=mesh_path.as_uri(), scale='0.001 0.001 0.001')
+    if 'spacer' in mount:
+        spacer = mount['spacer']
+        base = robot.find("link[@name='gripper_base']")
+        dimensions = {k: float(spacer[k]) for k in ('radius', 'length')}
+        if not all(math.isfinite(v) and v > 0 for v in dimensions.values()):
+            raise ValueError('Spacer dimensions must be positive and finite')
+        for kind in ('visual', 'collision'):
+            element = ET.SubElement(base, kind, name='metal_spacer')
+            ET.SubElement(element, 'origin', **origin_attributes(spacer))
+            geometry = ET.SubElement(element, 'geometry')
+            ET.SubElement(geometry, 'cylinder', **{k: str(v) for k, v in dimensions.items()})
+            if kind == 'visual':
+                material = ET.SubElement(element, 'material', name='spacer_silver')
+                ET.SubElement(material, 'color', rgba='0.80 0.82 0.84 1')
     joint = ET.SubElement(robot, 'joint', name='gripper_mount', type='fixed')
     ET.SubElement(joint, 'parent', link='flange')
     ET.SubElement(joint, 'child', link='gripper_base')
-    ET.SubElement(joint, 'origin', **vectors)
+    ET.SubElement(joint, 'origin', **origin_attributes(mount))
     ET.indent(robot, space='  ')
     return robot
 
 
-def installed_model(mount_file=None):
+def installed_model(mount_file=None, d405_preview=False):
     from ament_index_python.packages import get_package_share_directory
     arm = Path(get_package_share_directory('ci05_description'))
     gripper = Path(get_package_share_directory('ctag2f90_description'))
     mount_file = mount_file or Path(get_package_share_directory('ci05_manipulator')) / 'config/mount.yaml'
     mount = yaml.safe_load(Path(mount_file).read_text())
-    return assemble(arm, gripper, mount), mount, arm, gripper
+    robot = assemble(arm, gripper, mount)
+    if d405_preview and 'connector' in mount:
+        share = Path(get_package_share_directory('ci05_manipulator'))
+        frame = 'd405_preview_connector_frame'
+        ET.SubElement(robot, 'link', name=frame)
+        joint = ET.SubElement(robot, 'joint', name='d405_preview_connector', type='fixed')
+        ET.SubElement(joint, 'parent', link='flange')
+        ET.SubElement(joint, 'child', link=frame)
+        ET.SubElement(joint, 'origin', **origin_attributes(mount['connector']))
+        robot.extend(ET.parse(share / 'config/d405_preview.urdf').getroot())
+    return robot, mount, arm, gripper
 
 
 def export(destination, mount_file=None):

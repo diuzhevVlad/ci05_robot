@@ -1,4 +1,4 @@
-"""Single-arm direct FollowJointTrajectory driver; no legacy queue bridge."""
+"""Launch the single-arm FollowJointTrajectory driver."""
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory

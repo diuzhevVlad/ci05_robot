@@ -3,6 +3,7 @@ import os
 import sys
 import unittest
 import xml.etree.ElementTree as ET
+import yaml
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -42,6 +43,36 @@ class AssemblyTest(unittest.TestCase):
         self.assertEqual(joint.find('origin').get('xyz'), '0.01 0.02 0.03')
         for mesh in root.findall('.//mesh'):
             self.assertTrue(Path(unquote(urlparse(mesh.get('filename')).path)).is_file())
+
+    def test_default_connector_geometry(self):
+        mount = yaml.safe_load((SRC / 'ci05_manipulator/config/mount.yaml').read_text())
+        root = assemble(SRC / 'ci05_description', SRC / 'ctag2f90_description', mount)
+        flange = root.find("link[@name='flange']")
+        for kind in ('visual', 'collision'):
+            element = flange.find(f"{kind}[@name='connector_v2_1']")
+            mesh = element.find('geometry/mesh')
+            self.assertEqual(mesh.get('scale'), '0.001 0.001 0.001')
+            self.assertTrue(Path(unquote(urlparse(mesh.get('filename')).path)).is_file())
+            x, y, z = map(float, element.find('origin').get('xyz').split())
+            self.assertEqual((x, y), (0, 0))
+            # CAD +Y points into the wrist. Place the shoulder on the flange
+            # face and let the rim surround the projecting end of link6.
+            self.assertAlmostEqual(z - 0.01507443, 0.0)
+            self.assertAlmostEqual(z - 0.02085443, -0.00578)
+            roll, pitch, yaw = map(float, element.find('origin').get('rpy').split())
+            self.assertAlmostEqual(roll, -math.pi / 2)
+            self.assertAlmostEqual(pitch, 0)
+            self.assertAlmostEqual(yaw, math.pi)
+        origin = root.find("joint[@name='gripper_mount']/origin")
+        self.assertAlmostEqual(float(origin.get('rpy').split()[2]), math.pi / 2)
+        base_z = float(origin.get('xyz').split()[2])
+        for kind in ('visual', 'collision'):
+            spacer = root.find(f"link[@name='gripper_base']/{kind}[@name='metal_spacer']")
+            center = base_z + float(spacer.find('origin').get('xyz').split()[2])
+            length = float(spacer.find('geometry/cylinder').get('length'))
+            self.assertAlmostEqual(center - length / 2, 0.03091)
+            self.assertAlmostEqual(center + length / 2, base_z - 0.014)
+            self.assertAlmostEqual(length, 0.0126)
 
     def test_invalid_mount_rejected(self):
         for mount in [dict(xyz=[0, 0], rpy=[0, 0, 0]), dict(xyz=[0, 0, 0], rpy=[0, float('nan'), 0])]:

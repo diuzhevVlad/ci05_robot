@@ -1,5 +1,17 @@
-# flange -> gripper_base, metres and fixed-axis RPY in radians.
-# Nominal direct attachment. Replace with measured adapter transform before
-# using the gripper pose for physical Cartesian targets or collision checks.
-xyz: [0.0, 0.0, 0.0]
-rpy: [0.0, 0.0, 0.0]
+# Provisional CAD assembly. Units: metres, radians.
+# The flange seats on the annular shoulder 5.78 mm below the connector rim.
+# Verify mating faces and both clock angles on the installed unit.
+# flange -> gripper_base: 30.91 mm connector + 12.6 mm spacer + 14 mm to gripper_base origin
+xyz: [0.0, 0.0, 0.057510]
+rpy: [0.0, 0.0, 1.5707963267948966]
+# flange -> raw STL frame. CAD Y=+15.07443 mm is at flange Z=0.
+# CAD +Z (camera bracket) points along flange -Y.
+connector:
+  xyz: [0.0, 0.0, 0.01507443]
+  rpy: [-1.5707963267948966, 0.0, 3.141592653589793]
+# Spacer relative to gripper_base. Its front meets the housing at local Z=-14 mm.
+spacer:
+  length: 0.0126
+  radius: 0.0375  # Estimated from the adjacent gripper housing.
+  xyz: [0.0, 0.0, -0.0203]
+  rpy: [0.0, 0.0, 0.0]

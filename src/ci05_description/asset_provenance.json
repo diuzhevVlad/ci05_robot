@@ -7,7 +7,8 @@
   "collision": "one conservative convex hull per visual link; may fill recesses",
   "package_rotation_normalization": "1.5708 rad -> pi/2 for frame conversion",
   "flange": "massless fixed attachment frame; merge fixed joints on import",
-  "gripper": "not included; attach separately to flange after mounting verification",
+  "gripper": "assembled by ci05_manipulator from ctag2f90_description",
+  "connector": "connector_v2_1.stl from коннектор_v2.1.stl, in millimetres; placed by ci05_manipulator",
   "sources": {
     "urdf_validation/models/iimt_ci05_nominal_visual.urdf": "2618b8c74c85d1e6d0f6a5055af699f0acf5d5e5ecfab58fe68a5fc753bad174",
     "IIMT-two-manipulator_setup/ros2_ws/src/iimt_ros2_description/urdf/iimt5.urdf": "616e19dd5166bf1bb20665fc7292145757c3b9b08c8ec9b495d7f8c2c2e09881",

@@ -1,0 +1,38 @@
+<robot name="d405_preview">
+  <!-- Dimensions in metres. Origin is the centre of the camera rear face. -->
+  <link name="d405_preview_body">
+    <visual name="housing">
+      <origin xyz="0 0 0.011"/>
+      <geometry><box size="0.042 0.042 0.022"/></geometry>
+      <material name="d405_housing"><color rgba="0.65 0.68 0.70 1"/></material>
+    </visual>
+    <visual name="front">
+      <origin xyz="0 0 0.02245"/>
+      <geometry><box size="0.041 0.041 0.0009"/></geometry>
+      <material name="d405_front"><color rgba="0.09 0.10 0.11 1"/></material>
+    </visual>
+    <visual name="left_window">
+      <origin xyz="-0.009 0 0.02295"/>
+      <geometry><cylinder radius="0.0038" length="0.0001"/></geometry>
+      <material name="d405_glass"><color rgba="0.23 0.42 0.50 1"/></material>
+    </visual>
+    <visual name="right_window">
+      <origin xyz="0.009 0 0.02295"/>
+      <geometry><cylinder radius="0.0038" length="0.0001"/></geometry>
+      <material name="d405_glass"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0115"/>
+      <geometry><box size="0.042 0.042 0.023"/></geometry>
+    </collision>
+  </link>
+  <!-- Connector CAD coordinates in mm: reinforcement top Z=47.54, screw line 27.60 above.
+       Viewed from screw heads with CAD +Z up, left is CAD +X. The measured
+       midpoint is ((15 - 4.53) + (-15 + 5.91))/2 = +0.69 mm.
+       Approximate the midpoint of the rear mounting holes by the rear face centre. -->
+  <joint name="d405_preview_mount" type="fixed">
+    <parent link="d405_preview_connector_frame"/>
+    <child link="d405_preview_body"/>
+    <origin xyz="0.00069 0.002878 0.07514" rpy="1.57079632679 0 0"/>
+  </joint>
+</robot>

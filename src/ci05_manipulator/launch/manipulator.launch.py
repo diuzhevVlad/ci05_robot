@@ -18,7 +18,7 @@ def setup(context):
     enabled = value('enable_motion') == 'true'
     if mode == 'display' and enabled:
         raise ValueError('Display mode has no motion drivers')
-    robot, mount, _, _ = installed_model(value('mount_file') or None)
+    robot, mount, _, _ = installed_model(value('mount_file') or None, d405_preview=(mode == 'display'))
     description = ET.tostring(robot, encoding='unicode')
     nodes = [LogInfo(msg=f'flange -> gripper_base: {mount}; verify against the physical adapter'),
              Node(package='robot_state_publisher', executable='robot_state_publisher',
