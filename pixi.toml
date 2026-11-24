@@ -33,6 +33,7 @@ ros-lyrical-robot-state-publisher = "*"
 ros-lyrical-joint-state-publisher-gui = "*"
 ros-lyrical-rviz2 = "*"
 ros-lyrical-rqt-gui-py = "*"
+ros-lyrical-realsense2-camera = ">=4.58.4,<5"
 
 [activation]
 scripts = ["tools/activate.sh"]

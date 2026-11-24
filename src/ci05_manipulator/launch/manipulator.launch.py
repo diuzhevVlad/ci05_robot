@@ -4,7 +4,8 @@ import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction, LogInfo
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, LogInfo
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from ci05_manipulator.model import installed_model
@@ -18,7 +19,18 @@ def setup(context):
     enabled = value('enable_motion') == 'true'
     if mode == 'display' and enabled:
         raise ValueError('Display mode has no motion drivers')
-    robot, mount, _, _ = installed_model(value('mount_file') or None, d405_preview=(mode == 'display'))
+    camera = value('camera') == 'true'
+    robot, mount, _, _ = installed_model(value('mount_file') or None, d405_preview=(mode == 'display' or camera))
+    if camera:
+        if robot.find("link[@name='d405_preview_body']") is None:
+            raise ValueError('The camera requires a mount file with the D405 connector')
+        # Nominal left depth origin: 9 mm left, 3.8 mm behind the front panel.
+        # Driver axes are forward, left, up. Housing +Z points forward and +Y up.
+        ET.SubElement(robot, 'link', name='d405_link')
+        joint = ET.SubElement(robot, 'joint', name='d405_driver_mount', type='fixed')
+        ET.SubElement(joint, 'parent', link='d405_preview_body')
+        ET.SubElement(joint, 'child', link='d405_link')
+        ET.SubElement(joint, 'origin', xyz='0.009 0 0.0192', rpy='-1.57079632679 -1.57079632679 0')
     description = ET.tostring(robot, encoding='unicode')
     nodes = [LogInfo(msg=f'flange -> gripper_base: {mount}; verify against the physical adapter'),
              Node(package='robot_state_publisher', executable='robot_state_publisher',
@@ -41,6 +53,15 @@ def setup(context):
             nodes.append(Node(package=package, executable=executable, name=package, output='screen',
                               parameters=[str(config), overrides], remappings=[('joint_states', state_topic)]))
         nodes.append(Node(package='ci05_manipulator', executable='joint_states', output='screen'))
+    if camera:
+        share = Path(get_package_share_directory('realsense2_camera'))
+        nodes.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(str(share / 'launch/rs_launch.py')),
+            launch_arguments={'camera_namespace': 'camera', 'camera_name': 'd405',
+                              'device_type': 'D405', 'depth_module.depth_profile': '640x480x30',
+                              'depth_module.color_profile': '640x480x30',
+                              'enable_sync': 'true', 'pointcloud.enable': 'true',
+                              'pointcloud.stream_filter': '2'}.items()))
     if value('rviz') == 'true':
         share = Path(get_package_share_directory('ci05_manipulator'))
         nodes.append(Node(package='rviz2', executable='rviz2', arguments=['-d', str(share / 'rviz/manipulator.rviz')]))
@@ -52,6 +73,7 @@ def generate_launch_description():
         DeclareLaunchArgument('mode', default_value='display', choices=['display', 'mock', 'hardware']),
         DeclareLaunchArgument('enable_motion', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('allow_retarget', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('camera', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('mount_file', default_value=''),
         OpaqueFunction(function=setup),
