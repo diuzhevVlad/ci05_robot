@@ -1,6 +1,5 @@
 """Move the wrist camera to a random observation pose over the calibrated table."""
 import argparse
-import json
 import sys
 
 import cv2
@@ -13,8 +12,7 @@ from sensor_msgs.msg import CameraInfo
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from .node import run_node
-from .planning import Planner
-from .reset import TABLE_SIZE, workspace_file
+from .reset import TABLE_SIZE
 from .table_camera import INFO, transform_matrix
 
 
@@ -76,21 +74,17 @@ def plan_start(planner, q, opening, tcp_to_camera, intrinsics, workspace, rng):
             continue
         goal = camera @ camera_to_tcp
         try:
-            path = planner.line(up[-1], goal[:3, 3], goal[:3, :3], z, opening)
+            path = planner.ptp(up[-1], goal[:3, 3], goal[:3, :3], z, opening)
         except ValueError:
             continue
         endpoint = planner.frames(path[-1])[0]['gripper_tcp'] @ tcp_to_camera
         if view_coverage(endpoint, points, *intrinsics) >= .50:
-            return np.vstack((up[:-1], path))
+            return (up, path) if len(up) > 1 else (path,)
     raise ValueError('No reachable starting pose with sufficient table coverage')
 
 
 def random_start(node):
-    file = workspace_file()
-    if not file.is_file():
-        raise ValueError('Teach the table first: reset_cube --teach')
-    workspace = json.loads(file.read_text())
-    node.planner = Planner(node.sample('/robot_description').data)
+    workspace = node.planner.workspace
     tf = Buffer()
     listener = TransformListener(tf, node)
     node.subscribe(CameraInfo, INFO, qos_profile_sensor_data)
@@ -104,11 +98,11 @@ def random_start(node):
     intrinsics = np.asarray(info.k).reshape(3, 3), np.asarray(info.d), info.width, info.height
     path = plan_start(node.planner, node.joints(), opening, transform_matrix(transform),
                       intrinsics, workspace, np.random.default_rng())
-    node.move('Start', path)
+    node.move('Start', *path, table=workspace['table_z'], opening=opening)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-y', action='store_true', help='Move without confirmation')
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
-    run_node(random_start, args.y, 'random_start')
+    run_node(random_start, args.y, 'random_start', planned=True)

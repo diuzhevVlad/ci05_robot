@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Plan one motion from the preview joint state and display it in RViz."""
+import argparse
+
+import rclpy
+from moveit_msgs.msg import PlanningSceneComponents
+from moveit_msgs.srv import GetPlanningScene, GetPositionFK
+from rclpy.node import Node
+
+from ci05_pick_place.pilz import call, plan_pose, table_box
+
+
+def plan(node, motion):
+    get = GetPlanningScene.Request()
+    get.components.components = PlanningSceneComponents.ROBOT_STATE
+    state = call(node, GetPlanningScene, 'get_planning_scene', get).scene.robot_state
+    fk = GetPositionFK.Request(robot_state=state, fk_link_names=['gripper_tcp'])
+    fk.header.frame_id = 'base_link'
+    result = call(node, GetPositionFK, 'compute_fk', fk)
+    if result.error_code.val != 1:
+        raise RuntimeError(f'FK failed: {result.error_code.val}')
+    tcp = result.pose_stamped[0].pose
+
+    table = table_box(.72, -.18, tcp.position.z - .12, 0.)
+    if motion == 'LIN':
+        tcp.position.z -= .060
+    else:
+        tcp.position.y += .150
+    return plan_pose(node, state, tcp, motion, table)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('motion', choices=['LIN', 'PTP'])
+    args = parser.parse_args()
+    rclpy.init(domain_id=87)
+    node = Node('pilz_preview')
+    try:
+        trajectory = plan(node, args.motion)
+        duration = trajectory.points[-1].time_from_start
+        print(f'{args.motion}: {len(trajectory.points)} points, {duration.sec + duration.nanosec * 1e-9:.3f} s')
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from None
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

@@ -11,7 +11,7 @@ from ci05_manipulator.model import assemble
 from ci05_pick_place.planning import Planner, rotation
 from ci05_pick_place.node import PickPlace
 from ci05_pick_place.table_camera import table_workspace
-from ci05_pick_place.reset import reset_paths, sample_reset_pose
+from ci05_pick_place.reset import release_pose, sample_reset_pose
 
 
 class CubeResetTest(unittest.TestCase):
@@ -32,14 +32,19 @@ class CubeResetTest(unittest.TestCase):
         coarse = np.array([.4, -.1, .04])
         refined = np.array([.39, -.11, .025])
         node.approach_center.return_value = coarse
-        node.execute.return_value = 123.4
+        node.move.return_value = 123.4
         node.observation.return_value = refined, .3
         node.joints.return_value = np.zeros(6)
-        node.planner.descend.return_value = np.zeros((2, 6))
-        cube, _ = PickPlace.descend_to_cube(node)
-        node.observation.assert_called_once_with('cube', 123.4)
-        node.planner.descend.assert_called_once_with(node.joints.return_value, refined, .3, refined[2] - .02)
-        np.testing.assert_equal(cube, refined)
+        node.planner.descend.return_value = (np.zeros((2, 6)), np.zeros((2, 6)))
+        for floor in [-math.inf, .012]:
+            with self.subTest(floor=floor):
+                cube, _, _ = PickPlace.descend_to_cube(node, floor)
+                node.observation.assert_called_with('cube', 123.4)
+                _, planned, yaw, table = node.planner.descend.call_args.args
+                np.testing.assert_allclose(planned, refined)
+                np.testing.assert_equal(cube, planned)
+                self.assertAlmostEqual(table, refined[2] - .02)
+                self.assertEqual(yaw, .3)
 
     def test_corner_calibration(self):
         k = np.array([[530., 0, 320], [0, 530., 240], [0, 0, 1.]])
@@ -89,11 +94,8 @@ class CubeResetTest(unittest.TestCase):
         cube = grasp[:3, 3] + offset
         xy = cube[:2] + [-.12, .12]
         angle = math.radians(30)
-        up, across, down, retract = reset_paths(planner, q, cube, xy, angle, .5)
-        for before, after in ((up, across), (across, down), (down, retract)):
-            np.testing.assert_allclose(before[-1], after[0])
-        release = planner.frames(down[-1])[0]['gripper_tcp']
+        release, orientation = release_pose(grasp, cube, xy, angle)
         turn = rotation([0, 0, angle])
-        np.testing.assert_allclose(release[:3, :3], turn @ grasp[:3, :3], atol=.0003)
-        np.testing.assert_allclose(release[:3, 3] + turn @ offset,
+        np.testing.assert_allclose(orientation, turn @ grasp[:3, :3], atol=.0003)
+        np.testing.assert_allclose(release + turn @ offset,
                                    np.r_[xy, cube[2] + .015], atol=.0003)

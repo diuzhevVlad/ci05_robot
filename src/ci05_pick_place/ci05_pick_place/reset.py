@@ -3,7 +3,6 @@ import argparse
 import json
 import math
 import os
-from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
 
@@ -12,17 +11,12 @@ from rclpy.utilities import remove_ros_args
 
 from .detection import CUBE
 from .node import TRANSFER_HEIGHT, run_node
-from .planning import Planner, rotation
-from .table_camera import DEPTH, TableCamera, table_workspace
+from .planning import rotation
+from .table_camera import DEPTH, TableCamera, table_workspace, workspace_file
 
 
 TABLE_SIZE = np.array([1.22, .62])  # metres along the long and short edges
 EDGE_MARGIN = .05  # cube center to table edge, including calibration uncertainty
-
-
-def workspace_file():
-    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
-    return config / 'ci05_pick_place' / 'workspace.json'
 
 
 def teach(node):
@@ -61,48 +55,57 @@ def sample_reset_pose(rng, cube, workspace):
     raise ValueError('No reset pose inside the workspace')
 
 
-def reset_paths(planner, q, cube, xy, angle, opening):
-    pose = planner.frames(q)[0]['gripper_tcp']
-    table = cube[2] - CUBE / 2
+def release_pose(grasp, cube, xy, angle):
     turn = rotation([0, 0, angle])
-    orientation = turn @ pose[:3, :3]
-    release = np.r_[xy, cube[2] + .015] - turn @ (cube - pose[:3, 3])
-    lifted = pose[:3, 3] + [0, 0, TRANSFER_HEIGHT]
-    up = planner.line(q, lifted, pose[:3, :3], table, opening)
-    across = planner.line(up[-1], np.r_[release[:2], lifted[2]], orientation, table, opening)
-    down = planner.line(across[-1], release, orientation, table, opening)
-    back = planner.line(down[-1], release + [0, 0, .060], orientation, table, 1.)
-    return up, across, down, back
+    center = np.r_[xy, cube[2] + .015]
+    return center - turn @ (cube - grasp[:3, 3]), turn @ grasp[:3, :3]
 
 
 def reset(node):
-    path = workspace_file()
-    if not path.is_file():
-        raise ValueError('Teach the workspace first: reset_cube --teach')
-    config = json.loads(path.read_text())
-    node.planner = Planner(node.sample('/robot_description').data)
-    cube, _ = node.descend_to_cube()
+    planner = node.planner
+    workspace = planner.workspace
+    cube, yaw, _ = node.descend_to_cube(workspace.get('table_z', -math.inf))
     q = node.joints()
+    grasp = planner.frames(q)[0]['gripper_tcp']
+    table = cube[2] - CUBE / 2
+    lifted = grasp[:3, 3] + [0, 0, TRANSFER_HEIGHT]
+
+    def drop_paths(start, release, orientation, opening):
+        across = planner.ptp(start, np.r_[release[:2], lifted[2]], orientation, table, opening)
+        down = planner.line(across[-1], release, orientation, table, opening)
+        return across, down
+
     rng = np.random.default_rng()
+    up = planner.line(q, lifted, grasp[:3, :3], table, 1.)
     for _ in range(24):
-        xy, angle = sample_reset_pose(rng, cube, config)
+        xy, angle = sample_reset_pose(rng, cube, workspace)
+        release, orientation = release_pose(grasp, cube, xy, angle)
         try:
-            reset_paths(node.planner, q, cube, xy, angle, 1.)
+            _, down = drop_paths(up[-1], release, orientation, 1.)
+            planner.line(down[-1], release + [0, 0, .060], orientation, table, 1.)
             break
         except ValueError:
             continue
     else:
         raise ValueError('No reachable reset pose')
 
-    table = cube[2] - CUBE / 2
     node.grip('Grasp', 5900, table, lambda: node.check_start(q))
     opening = 1 - int(node.grip_state()[1]['position']) / 9000
-    up, across, down, back = reset_paths(node.planner, node.joints(), cube, xy, angle, opening)
-    node.move('Lift', up, node.holding)
-    node.move('Transfer', across, node.holding)
-    node.move('Lower', down, node.holding)
+    q = node.joints()
+    grasp = planner.frames(q)[0]['gripper_tcp']
+    release, orientation = release_pose(grasp, cube, xy, angle)
+    planner.attach(grasp, cube, yaw)
+    planner.lifting_off = True
+    up = planner.line(q, lifted, grasp[:3, :3], table, opening)
+    node.move('Lift', up, table=table, opening=opening, guard=node.holding)
+    planner.lifting_off = False
+    across, down = drop_paths(node.joints(), release, orientation, opening)
+    node.move('Transfer', across, table=table, opening=opening, guard=node.holding)
+    node.move('Lower', down, table=table, opening=opening, guard=node.holding)
     node.grip('Release', 0, table, node.holding)
-    node.move('Retract', back)
+    planner.place(np.r_[xy, cube[2]], yaw + angle)
+    back = planner.line(node.joints(), release + [0, 0, .060], orientation, table, 1.)
+    node.move('Retract', back, table=table, opening=1.)
 
 
 def main():
@@ -111,4 +114,4 @@ def main():
     mode.add_argument('--teach', action='store_true', help='Calibrate from the target at the far-left corner')
     mode.add_argument('-y', action='store_true', help='Run all steps without confirmation')
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
-    run_node(teach if args.teach else reset, args.y, 'reset_cube')
+    run_node(teach if args.teach else reset, args.y, 'reset_cube', planned=not args.teach)

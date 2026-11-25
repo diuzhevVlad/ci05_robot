@@ -1,39 +1,56 @@
 import unittest
+from unittest.mock import Mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 import yaml
+from scipy.interpolate import BPoly
+from moveit_msgs.msg import RobotState
+
+from ci05_pick_place.node import PickPlace
 
 from ci05_manipulator.model import assemble
 from ci05_pick_place.planning import Planner
 
 
 class TcpSpeedTest(unittest.TestCase):
-    def test_interpolated_tcp_speed(self):
+    def setUp(self):
         src = Path(__file__).resolve().parents[1] / 'src'
         mount = yaml.safe_load((src / 'ci05_manipulator/config/mount.yaml').read_text())
         model = assemble(src / 'ci05_description', src / 'ctag2f90_description', mount)
-        planner = Planner(ET.tostring(model))
-        q = np.array([1., -.7, .9, -1., -.7, .1])
-        path = np.array([q + s * np.array([1., -.3, .5, 0., 0., .2])
-                         for s in np.linspace(0., .3, 11)])
-        for corner in (None, 3):
-            with self.subTest(corner=corner):
-                times, velocities = planner.trajectory_timing(path, .5, .03, corner)
-                slower, _ = planner.trajectory_timing(path, .5, .01, corner)
-                self.assertGreater(slower[-1], times[-1])
-                speeds = []
-                for i, dt in enumerate(np.diff(times)):
-                    u = np.linspace(0., 1., 31)[:, None]
-                    step = path[i + 1] - path[i]
-                    if velocities is None:
-                        samples = path[i] + u * step
-                    else:
-                        samples = (path[i] + (3*u**2 - 2*u**3) * step
-                                   + dt * u*(1-u)**2 * velocities[i]
-                                   - dt * u**2*(1-u) * velocities[i+1])
-                    tcp = [planner.frames(q)[0]['gripper_tcp'][:3, 3] for q in samples]
-                    speeds.extend(np.linalg.norm(np.diff(tcp, axis=0), axis=1) * 30 / dt)
-                self.assertGreater(max(speeds), .01)
-                self.assertLessEqual(max(speeds), .03)
+        self.planner = Planner(ET.tostring(model))
+
+    def test_cartesian_lift_interpolation(self):
+        planner = self.planner
+        q = np.array([2.64, -.88, .91, -1.60, -1.57, -.13])
+        tcp = planner.frames(q)[0]['gripper_tcp']
+        table = tcp[2, 3] - .12
+        up = np.linspace(q, q + [0, -.04, .03, .01, 0, 0], 16)
+        back = np.linspace(up[-1], q, 12)
+        node = Mock()
+        node.planner.cartesian_trajectory.side_effect = planner.cartesian_trajectory
+        node.planner.state.return_value = RobotState()
+        PickPlace.move(node, 'Lift', up, back, table=table, opening=.45, stop_when=node.visible)
+        args, kwargs = node.send_trajectory.call_args
+        self.assertIs(kwargs['stop_when'], node.visible)
+        path, times, v, a = args
+        self.assertTrue(np.all(np.diff(times) > 0))
+        self.assertEqual(len(path), len(up) + len(back) - 1)
+        np.testing.assert_allclose(path[len(up)-1], up[-1])
+        np.testing.assert_allclose(v[[0, len(up)-1, -1]], 0.)
+        np.testing.assert_allclose(a[[0, len(up)-1, -1]], 0.)
+        for tcp_speed in (.15, .01):
+            path, times, v, a = planner.cartesian_trajectory(up, np.deg2rad(10.), tcp_speed, table, .45)
+            curve = BPoly.from_derivatives(times, np.stack((path, v, a), axis=1))
+            t = np.linspace(0, times[-1], 301)
+            self.assertLessEqual(abs(curve(t, 1)).max(), np.deg2rad(10.) + 1e-8)
+            self.assertLessEqual(abs(curve(t, 2)).max(), np.deg2rad(10.) + 1e-8)
+            self.assertLessEqual(abs(curve(t, 3)).max(), np.deg2rad(40.) + 1e-8)
+            for joints, velocity in zip(curve(t), curve(t, 1)):
+                _, jac = planner.frames(joints, .45)
+                self.assertLessEqual(np.linalg.norm(jac[:3] @ velocity), tcp_speed + 1e-8)
+        same, times, v, a = planner.cartesian_trajectory(np.array([q, q]), .1, .1, table, .45)
+        np.testing.assert_equal(same, [q, q])
+        self.assertGreater(times[-1], 0.)
+        self.assertFalse(v.any() or a.any())

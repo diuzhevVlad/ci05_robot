@@ -18,15 +18,30 @@ from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String, UInt16
-from trajectory_msgs.msg import JointTrajectoryPoint
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .detection import CUBE
-from .planning import JOINTS, Planner
+from .planning import JOINTS
+from .pilz import PilzPlanner
+from .table_camera import workspace_file
+from moveit_msgs.msg import DisplayTrajectory, RobotTrajectory
 
 
 JOINT_SPEED_DEG_S = 10.0
 TCP_SPEED_MM_S = 150.0
 TRANSFER_HEIGHT = .100  # metres above the pickup pose
+
+
+def joint_trajectory(path, times, velocities, accelerations=None):
+    trajectory = JointTrajectory(joint_names=JOINTS)
+    for i, q in enumerate(path):
+        pt = JointTrajectoryPoint(positions=q.tolist())
+        pt.time_from_start.sec, pt.time_from_start.nanosec = divmod(round(times[i] * 1e9), 10**9)
+        pt.velocities = velocities[i].tolist()
+        if accelerations is not None:
+            pt.accelerations = accelerations[i].tolist()
+        trajectory.points.append(pt)
+    return trajectory
 
 
 class WaitTimeout(RuntimeError):
@@ -143,27 +158,31 @@ class PickPlace(Node):
         if max(abs(self.joints() - q)) > .004:
             raise ValueError('Arm moved')
 
-    def move(self, step, path, guard=None):
+    def move(self, step, *paths, table, opening, guard=None, stop_when=None):
+        segments = []
+        elapsed = 0.
+        for path in paths:
+            q, t, v, a = self.planner.cartesian_trajectory(
+                path, math.radians(JOINT_SPEED_DEG_S), TCP_SPEED_MM_S / 1000, table, opening)
+            first = 1 if segments else 0
+            segments.append((q[first:], elapsed + t[first:], v[first:], a[first:]))
+            elapsed += t[-1]
+        trajectory = tuple(np.concatenate(parts) for parts in zip(*segments))
+        state = self.planner.state(trajectory[0][0], opening)
+        self.display.publish(DisplayTrajectory(trajectory_start=state,
+                             trajectory=[RobotTrajectory(joint_trajectory=joint_trajectory(*trajectory))]))
         self.confirm(step)
         if guard:
             guard()
-        return self.execute(path)
+        return self.send_trajectory(*trajectory, stop_when=stop_when)
 
-    def execute(self, path, stop_when=None, corner=None):
+    def send_trajectory(self, path, times, velocities, accelerations=None, stop_when=None):
         self.check_start(path[0])
         client = self.retreat if stop_when else self.arm
         if not client.wait_for_server(timeout_sec=2):
             raise RuntimeError('Arm unavailable')
         goal = FollowJointTrajectory.Goal()
-        goal.trajectory.joint_names = JOINTS
-        times, velocities = self.planner.trajectory_timing(
-            path, math.radians(JOINT_SPEED_DEG_S), TCP_SPEED_MM_S / 1000, corner)
-        for i, q in enumerate(path):
-            pt = JointTrajectoryPoint(positions=q.tolist())
-            pt.time_from_start.sec, pt.time_from_start.nanosec = divmod(round(times[i] * 1e9), 10**9)
-            if velocities is not None:
-                pt.velocities = velocities[i].tolist()
-            goal.trajectory.points.append(pt)
+        goal.trajectory = joint_trajectory(path, times, velocities, accelerations)
         elapsed = times[-1]
         sent = client.send_goal_async(goal)
         requested_stop = False
@@ -205,11 +224,12 @@ class PickPlace(Node):
         if self.grip_state()[1]['torque_reached'] != '1':
             raise ValueError('Grip contact lost')
 
-    def descend_to_cube(self):
+    def descend_to_cube(self, approach_floor=-math.inf):
+        self.planner.clear_previous_cube()
         self.grip('Open', 0)
-        self.confirm('Approach')
         center = self.approach_center()
-        table = center[2] - CUBE / 2
+        table = max(center[2] - CUBE / 2, approach_floor)
+        center = np.r_[center[:2], table + CUBE / 2]
 
         def cube_present():
             current, angle = self.observation('cube')
@@ -221,26 +241,34 @@ class PickPlace(Node):
                 raise ValueError('Gripper moved')
 
         start_q = self.joints()
-        arrived = self.execute(self.planner.approach(start_q, center, table))
+        arrived = self.move('Approach', self.planner.approach(start_q, center, table), table=table, opening=1.)
         cube, yaw = self.observation('cube', arrived)
         table = cube[2] - CUBE / 2
         descent = self.planner.descend(self.joints(), cube, yaw, table)
-        self.move('Descend', descent, cube_present)
+        self.move('Descend', *descent, table=table, opening=1., guard=cube_present)
 
-        return cube, descent[-1]
+        return cube, yaw, descent[-1][-1]
 
-    def run(self):
-        self.planner = Planner(self.sample('/robot_description').data)
+    def run_planned(self, task):
+        client = Node(self.get_name() + '_planning_client')
+        try:
+            self.planner = PilzPlanner(self.sample('/robot_description').data, client, workspace_file())
+            self.display = self.create_publisher(DisplayTrajectory, '/display_planned_path', 1)
+            task(self)
+        finally:
+            client.destroy_node()
+
+    def episode(self):
         start = self.planner.frames(self.joints())[0]['gripper_tcp'].copy()
-        cube, pickup_q = self.descend_to_cube()
+        min_table_z = self.planner.workspace.get('table_z')
+        if min_table_z is None:
+            raise ValueError('Teach the table first: reset_cube --teach')
+        cube, cube_yaw, pickup_q = self.descend_to_cube(min_table_z)
         table = cube[2] - CUBE / 2
 
-        def plan_line(xyz, orientation=None):
+        def plan_line(xyz, opening):
             q = self.joints()
-            if orientation is None:
-                orientation = self.planner.frames(q)[0]['gripper_tcp'][:3, :3]
-            _, state = self.grip_state()
-            opening = 1 - int(state['position']) / 9000
+            orientation = self.planner.frames(q)[0]['gripper_tcp'][:3, :3]
             return self.planner.line(q, xyz, orientation, table, opening)
 
         def tcp_position():
@@ -252,13 +280,15 @@ class PickPlace(Node):
         grasp_orientation = grasp_pose[:3, :3]
 
         cube_offset = cube - pickup
-        self.confirm('Lift')
         self.check_start(pickup_q)
         self.holding()
-        up = plan_line(pickup + [0, 0, .060])
         opening = 1 - int(self.grip_state()[1]['position']) / 9000
-        back = self.planner.line(up[-1], start[:3, 3], start[:3, :3], table, opening)
-        path = np.vstack((up, back[1:]))
+        self.planner.attach(grasp_pose, cube, cube_yaw)
+        self.planner.lifting_off = True
+        raised = pickup + [0, 0, .060]
+        up = plan_line(raised, opening)
+        retreat = np.r_[start[:2, 3], max(start[2, 3], raised[2])]
+        back = self.planner.ptp(up[-1], retreat, start[:3, :3], table, opening)
         lift_started = self.get_clock().now().nanoseconds * 1e-9
         target = None
         cleared = False
@@ -274,7 +304,9 @@ class PickPlace(Node):
                 return True
             return False
 
-        arrived = self.execute(path, stop_when=target_visible, corner=len(up) - 1)
+        arrived = self.move('Lift', up, back, table=table, opening=opening,
+                            stop_when=target_visible, guard=self.holding)
+        self.planner.lifting_off = False
         if target is None:
             target, _ = self.observation('target', arrived)
 
@@ -287,25 +319,29 @@ class PickPlace(Node):
             if np.linalg.norm(self.observation('target')[0] - target) > .008:
                 raise ValueError('Target moved')
 
-        self.move('Transfer', plan_line(above, grasp_orientation), target_present)
+        opening = 1 - int(self.grip_state()[1]['position']) / 9000
+        transit_table = max(table, min_table_z)
+        across = self.planner.ptp(self.joints(), above, grasp_orientation, transit_table, opening)
+        self.move('Transfer', across, table=transit_table, opening=opening, guard=target_present)
         release = tcp_position()
         release_z = table + CUBE / 2 + .015 - cube_offset[2]
         if not 0 < release[2] - release_z < TRANSFER_HEIGHT + .025:
             raise ValueError('Unexpected release height')
         release[2] = release_z
-        self.move('Lower', plan_line(release), self.holding)
+        self.move('Lower', plan_line(release, opening), table=table, opening=opening, guard=self.holding)
         self.grip('Release', 0, table, self.holding)
-        self.move('Retract', plan_line(tcp_position() + [0, 0, .035]))
+        self.planner.place(np.r_[release[:2] + cube_offset[:2], table + CUBE / 2], cube_yaw)
+        self.move('Retract', plan_line(tcp_position() + [0, 0, .035], 1.), table=table, opening=1.)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-y', action='store_true', help='Run all steps without confirmation')
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
-    run_node(PickPlace.run, args.y, 'pick_place')
+    run_node(PickPlace.episode, args.y, 'pick_place', planned=True)
 
 
-def run_node(task, assume_yes, name):
+def run_node(task, assume_yes, name, planned=False):
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = PickPlace(assume_yes, name)
     executor = SingleThreadedExecutor()
@@ -313,7 +349,10 @@ def run_node(task, assume_yes, name):
     thread = threading.Thread(target=executor.spin, daemon=True)
     thread.start()
     try:
-        task(node)
+        if planned:
+            node.run_planned(task)
+        else:
+            task(node)
     except EOFError:
         pass
     except KeyboardInterrupt:

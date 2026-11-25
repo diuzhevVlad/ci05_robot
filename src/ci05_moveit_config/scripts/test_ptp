@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+from ci05_moveit_config.live_motion import run_test
+
+
+if __name__ == '__main__':
+    run_test('PTP')

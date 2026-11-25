@@ -34,6 +34,10 @@ ros-lyrical-joint-state-publisher-gui = "*"
 ros-lyrical-rviz2 = "*"
 ros-lyrical-rqt-gui-py = "*"
 ros-lyrical-realsense2-camera = ">=4.58.4,<5"
+ros-lyrical-pilz-industrial-motion-planner = ">=2.15.2,<3"
+ros-lyrical-moveit-ros-move-group = ">=2.15.2,<3"
+ros-lyrical-moveit-kinematics = ">=2.15.2,<3"
+ros-lyrical-moveit-ros-visualization = ">=2.15.2,<3"
 
 [activation]
 scripts = ["tools/activate.sh"]
@@ -41,4 +45,8 @@ scripts = ["tools/activate.sh"]
 [activation.env]
 CMAKE_GENERATOR = "Ninja"
 CMAKE_BUILD_PARALLEL_LEVEL = "2"
+
+[pypi-dependencies]
+ruckig = "==0.19.4"
+scipy = ">=1.16, <2"
 

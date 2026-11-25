@@ -1,4 +1,4 @@
-"""Slow Cartesian paths for a clear tabletop, using the active robot description."""
+"""Robot geometry and time parameterization of planned joint paths."""
 from itertools import product
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -6,8 +6,25 @@ import xml.etree.ElementTree as ET
 
 import cv2
 import numpy as np
+from ruckig import InputParameter, Ruckig, Trajectory
+from scipy.interpolate import BPoly, make_interp_spline
 
 JOINTS = [f'joint{i}' for i in range(1, 7)]
+
+
+JOINT_ACCEL = np.deg2rad(10.)
+JOINT_JERK = np.deg2rad(40.)
+
+
+def motion_profile(distance, speed, acceleration, jerk):
+    limits = InputParameter(1)
+    limits.target_position = [distance]
+    limits.max_velocity = [speed]
+    limits.max_acceleration = [acceleration]
+    limits.max_jerk = [jerk]
+    profile = Trajectory(1)
+    Ruckig(1).calculate(limits, profile)
+    return profile
 
 
 def rotation(vector):
@@ -94,105 +111,49 @@ class Planner:
         jacobian = np.vstack((np.cross(axes, tcp[:3, 3] - pivots).T, np.array(axes).T))
         return frames, jacobian
 
-    def trajectory_timing(self, path, joint_speed, tcp_speed, corner=None):
-        """Time the driver’s linear or cubic segments. Speeds are in rad/s and m/s."""
+    def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening):
+        """Time a Cartesian IK path and bound the quintic interpolation sent to ROS."""
         if not all(np.isfinite(v) and v > 0 for v in (joint_speed, tcp_speed)):
             raise ValueError('Speed limits must be finite and positive')
-        delta = np.diff(path, axis=0)
-        durations = []
-        jacobians = []
-        for i, step in enumerate(delta, start=1):
-            jac = self.frames(path[i - 1])[1][:3]
-            jacobians.append(jac)
-            ramp = min(1., i / 4, (len(path) - i) / 4)
-            if corner is not None:
-                ramp = min(ramp, max(1, abs(i - corner)) / 4)
-            durations.append(max(.04, max(abs(step)) / joint_speed,
-                                 np.linalg.norm(jac @ step) / tcp_speed) / ramp)
+        steps = np.max(np.abs(np.diff(path, axis=0)), axis=1)
+        path = path[np.r_[True, steps > 1e-9]]
+        zeros = np.zeros(len(JOINTS))
+        if len(path) == 1:
+            self.check_pose(path[0], *self.frames(path[0], opening), table)
+            return np.repeat(path, 2, axis=0), np.array([0., .04]), np.zeros((2, 6)), np.zeros((2, 6))
 
-        durations = np.asarray(durations)
-        slopes = delta / durations[:, None]
-        velocities = None
-        if corner is not None:
-            velocities = np.zeros_like(path, dtype=float)
-            left, right = slopes[:-1], slopes[1:]
-            np.divide(2 * left * right, left + right, out=velocities[1:-1], where=left * right > 0)
-            velocities[corner] = 0
-
-        scale = 1.
-        for i, (jac, slope) in enumerate(zip(jacobians, slopes)):
-            travel = np.abs(delta[i]).sum()
-            if velocities is None:
-                controls = [slope]
-            else:
-                # The cubic's velocity is a quadratic Bezier. Split it at the
-                # midpoint for a tighter convex-hull bound between waypoints.
-                a, c = velocities[i:i + 2]
-                b = 3 * slope - a - c
-                ab, bc = (a + b) / 2, (b + c) / 2
-                controls = [a, ab, (ab + bc) / 2, bc, c]
-                # Bound joint displacement from the start using position controls.
-                travel = max(travel, np.abs(durations[i] * a / 3).sum(),
-                             np.abs(delta[i] - durations[i] * c / 3).sum())
-            for dq in controls:
-                # For a revolute chain each second position derivative is bounded
-                # by total chain length. Account for J changing inside the segment.
-                speed = np.linalg.norm(jac @ dq) + self.tcp_reach * travel * np.abs(dq).sum()
-                scale = max(scale, speed / tcp_speed, max(abs(dq)) / joint_speed)
-        # Uniform final stretch preserves the cubic geometry and shared knot velocities.
-        times = np.r_[0., np.cumsum(durations * scale)]
-        return times, None if velocities is None else velocities / scale
+        arc = np.r_[0., np.cumsum(np.max(np.abs(np.diff(path, axis=0)), axis=1))]
+        profile = motion_profile(arc[-1], joint_speed, JOINT_ACCEL, JOINT_JERK)
+        times = np.array([0., *(profile.get_first_time_at_position(0, s) for s in arc[1:-1]),
+                          profile.duration])
+        rest = [(1, zeros), (2, zeros)]
+        spline = make_interp_spline(times, path, k=5, bc_type=(rest, rest))
+        velocity, acceleration = spline(times, 1), spline(times, 2)
+        velocity[[0, -1]] = acceleration[[0, -1]] = 0.
+        # The driver reconstructs these same quintics from q, dq and ddq.
+        curve = BPoly.from_derivatives(times, np.stack((path, velocity, acceleration), axis=1))
+        dq = curve.derivative().c
+        scale = max(1., np.max(abs(dq)) / joint_speed,
+                    np.sqrt(np.max(abs(curve.derivative(2).c)) / JOINT_ACCEL),
+                    np.cbrt(np.max(abs(curve.derivative(3).c)) / JOINT_JERK))
+        for i, dt in enumerate(np.diff(times)):
+            # Bernstein controls bound the whole segment, including between IK knots.
+            speed = np.max(np.sum(abs(dq[:, i]), axis=1))
+            samples = max(1, int(np.ceil(dt * speed / .01)))
+            for q in curve(np.linspace(times[i], times[i+1], samples + 1)):
+                frames, jac = self.frames(q, opening)
+                self.check_pose(q, frames, jac, table)
+                tcp = np.linalg.norm(dq[:, i] @ jac[:3].T, axis=1).max()
+                bound = tcp + self.tcp_reach * speed**2 * dt / samples
+                scale = max(scale, bound / tcp_speed)
+        return path, times * scale, velocity / scale, acceleration / scale**2
 
     def clearance(self, frames, table):
         return min(np.min(points @ frames[name][2, :3]) + frames[name][2, 3] - table
                    for name, points in self.geometry.items())
 
-    def line(self, q, xyz, orientation, table, opening):
-        start = self.frames(q)[0]['gripper_tcp']
-        delta = xyz - start[:3, 3]
-        turn = cv2.Rodrigues(orientation @ start[:3, :3].T)[0].ravel()
-        steps = max(1, int(np.ceil(max(np.linalg.norm(delta) / .003, np.linalg.norm(turn) / .02))))
-        path = [q.copy()]
-        for u in np.linspace(0., 1., steps + 1)[1:]:
-            desired = rotation(u * turn) @ start[:3, :3]
-            for _ in range(35):
-                frames, jac = self.frames(q, opening)
-                tcp = frames['gripper_tcp']
-                error = np.r_[start[:3, 3] + u * delta - tcp[:3, 3],
-                              cv2.Rodrigues(desired @ tcp[:3, :3].T)[0].ravel()]
-                if np.linalg.norm(error) < .0002:
-                    break
-                dq = jac.T @ np.linalg.solve(jac @ jac.T + .0001 * np.eye(6), error)
-                q = q + dq * min(1., .06 / max(1e-9, max(abs(dq))))
-            else:
-                raise ValueError('Unreachable pose')
-            sigma = np.linalg.svd(np.vstack((jac[:3] / .4, jac[3:])), compute_uv=False)[-1]
-            if (not np.all((self.lower < q) & (q < self.upper)) or sigma < .025
-                    or max(abs(path[-1] - q)) > .09 or self.clearance(frames, table) < .005):
-                raise ValueError('Path exceeds joint, singularity or table limits')
-            path.append(q.copy())
-        return np.asarray(path)
-
-    def approach(self, q, cube, table):
-        tcp = self.frames(q)[0]['gripper_tcp']
-        yaw = np.arctan2(tcp[1, 0], tcp[0, 0])
-        paths = []
-        for side in range(4):
-            orientation = rotation([0, 0, yaw + side * np.pi / 2]) @ rotation([np.pi, 0, 0])
-            try:
-                paths.append(self.line(q, cube + [0, 0, .060], orientation, table, 1.))
-            except ValueError:
-                continue
-        if not paths:
-            raise ValueError('No valid approach')
-        return min(paths, key=lambda path: abs(np.diff(path, axis=0)).sum())
-
-    def descend(self, q, cube, yaw, table):
-        tcp = self.frames(q)[0]['gripper_tcp']
-        wrist_yaw = np.arctan2(tcp[1, 0], tcp[0, 0])
-        side = round((wrist_yaw - yaw) / (np.pi / 2))
-        orientation = rotation([0, 0, yaw + side * np.pi / 2]) @ rotation([np.pi, 0, 0])
-        above = np.r_[cube[:2], max(tcp[2, 3], cube[2] + .060)]
-        aligned = self.line(q, above, orientation, table, 1.)
-        down = self.line(aligned[-1], cube + [0, 0, .007], orientation, table, 1.)
-        return np.vstack((aligned, down[1:]))
+    def check_pose(self, q, frames, jac, table):
+        sigma = np.linalg.svd(np.vstack((jac[:3] / .4, jac[3:])), compute_uv=False)[-1]
+        if (not np.all((self.lower < q) & (q < self.upper)) or sigma < .025
+                or self.clearance(frames, table) < .005):
+            raise ValueError('Path exceeds joint, singularity or table limits')

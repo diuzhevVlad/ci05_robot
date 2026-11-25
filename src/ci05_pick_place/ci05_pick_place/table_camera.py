@@ -1,5 +1,7 @@
 """One-shot table calibration in base_link."""
 import math
+import os
+from pathlib import Path
 import time
 
 import cv2
@@ -13,6 +15,11 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 DEPTH = '/camera/d405/aligned_depth_to_color/image_raw'
 INFO = '/camera/d405/color/camera_info'
+
+
+def workspace_file():
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return config / 'ci05_pick_place' / 'workspace.json'
 
 
 def table_workspace(depth, k, distortion, rot, origin, target, yaw, size):

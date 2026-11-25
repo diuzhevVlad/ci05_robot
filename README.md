@@ -9,6 +9,42 @@ source install/local_setup.bash
 
 In each new terminal, run `pixi shell` from the project directory. Pixi loads the built ROS packages.
 
+## Offline Pilz preview
+
+From the project directory, start MoveIt and RViz with the CI-05, gripper and D405 model:
+
+```bash
+pixi run colcon build --symlink-install --packages-select ci05_moveit_config
+pixi run ros2 launch ci05_moveit_config preview.launch.py
+```
+
+Once RViz shows the start pose, request either plan in a second terminal:
+
+```bash
+pixi run ros2 run ci05_moveit_config preview LIN
+pixi run ros2 run ci05_moveit_config preview PTP
+```
+
+Both plans start from the same saved joint pose. `LIN` lowers the TCP by 60 mm with fixed orientation. `PTP` moves it 150 mm along base-frame +Y. RViz loops the most recent plan above a 1.22 × 0.62 m preview table. The preview runs in ROS domain 87 with simulated joint states and trajectory execution disabled.
+
+### Single live lift
+
+With hardware bringup running and the calibrated table in place, start the planning scene in the hardware ROS domain:
+
+```bash
+pixi run ros2 launch ci05_moveit_config preview.launch.py live:=true
+```
+
+With empty jaws and clearance above the tool, run the test in another terminal:
+
+```bash
+pixi run ros2 run ci05_moveit_config test_lift
+```
+
+The test plans +10 mm along base Z from fresh measured joints, with fixed TCP orientation. It uses the saved table calibration and retimes the Pilz LIN waypoints to at most 10 mm/s TCP and 3 degrees/s per joint. Inspect the motion in RViz and confirm `Lift 10 mm?` to send it to the driver. The test prints the measured TCP displacement after settling.
+
+With the same live planning scene and empty jaws, `pixi run ros2 run ci05_moveit_config test_ptp` plans a 20 mm horizontal move along base Y toward the calibrated table center. The prompt shows the signed direction. Both tests use the same speed limits and report measured displacement.
+
 ## Bringup
 
 ```bash
@@ -42,17 +78,20 @@ Place the 40 mm green cube and the [printed target](docs/cube-target-a4.pdf) (90
 
 ## Pick and place
 
-Start with a clear tabletop. Confirm `Open` to open the jaws before approach. Support any held object first. Run these in separate Pixi terminals:
+Start with the calibrated table in place (see `reset_cube --teach` below). Confirm `Open` to open the jaws before approach. Support any held object first. Run these in separate Pixi terminals:
 
 ```bash
 ros2 launch ci05_manipulator manipulator.launch.py mode:=hardware camera:=true enable_motion:=true
 ros2 run ci05_pick_place detect
+ros2 launch ci05_moveit_config preview.launch.py live:=true
 ros2 run ci05_pick_place pick_place
 ```
 
 Pass `-y` to run the whole episode without prompts. In `src/ci05_pick_place/ci05_pick_place/node.py`, `JOINT_SPEED_DEG_S` limits planned joint speed (default 10 degrees/s) and `TCP_SPEED_MM_S` limits planned linear speed at the grasp center (default 150 mm/s). Both apply to every arm motion in the episode.
 
-`y` executes one step. Enter or `n` ends the episode. Lift sends one trajectory that raises the cube 60 mm and returns toward the starting TCP pose. After lift clearance, a fresh target detection requests a smooth stop along that path. Transfer waits for measured settling and operator confirmation. Transfer restores the grasp orientation. The planned release clearance is 15 mm under the cube, assuming it stays in its grasped pose. The planner checks the modeled robot against the table plane. The operator checks the remaining workspace.
+`y` executes the displayed step. Enter or `n` ends the episode. Pilz plans the approach and transfer in joint space (PTP). Descent aligns to the refined cube pose and then moves straight down (LIN). Lift combines a vertical 60 mm LIN segment with a PTP return toward the starting pose in one interruptible trajectory. A fresh target detection after clearance requests a smooth stop. Lower and retract use LIN. The gripper opens, grasps and releases through its own driver.
+
+The close-range cube observation supplies the local tabletop height for descent and lift. Lower and retract use the observed target height. Approach and transfer use the higher of the observed and taught heights. After grasp confirmation the planner includes a 40 mm cube attached at the measured offset from the TCP. After release it uses the predicted resting pose on the target. MoveIt checks for collisions, including sampled states of the Ruckig-timed quintic trajectory sent to the driver. Planned joint acceleration and jerk limits are 10 degrees/s² and 40 degrees/s³. The planned release clearance is 15 mm. The operator checks unmodeled objects in the workspace.
 
 ## Reset the cube between episodes
 
@@ -64,13 +103,13 @@ ros2 run ci05_pick_place reset_cube --teach
 
 The detected square gives the corner orientation and height. Depth around its four sides identifies the two inward directions. The tabletop measures 1.22 × 0.62 m. The 50 mm center-to-edge margin leaves 1.12 × 0.52 m for sampling cube centers. The placement planner checks reachability for each candidate. Calibration is saved in `~/.config/ci05_pick_place/workspace.json` (or under `XDG_CONFIG_HOME`). Repeat if the work surface or robot base moves.
 
-After recording a successful pick-and-place episode, aim the camera at the cube and run:
+Keep the live MoveIt launch running for both reset and random start. After recording a successful pick-and-place episode, aim the camera at the cube and run:
 
 ```bash
 ros2 run ci05_pick_place reset_cube
 ```
 
-The reset samples a reachable destination 150–450 mm from the measured cube center, with a relative yaw between −45° and +45°. It may place the cube on the paper. Like `pick_place`, it approaches the rough center, waits for a fresh RGB-D cube pose after arrival, and plans the descent using the refined center and yaw. It checks the transfer before closing the jaws. Use `-y` to skip step confirmations. Keep resets outside the recorded task episode. Use the next episode’s observed cube pose as its initial state.
+The reset samples a reachable destination 150–450 mm from the measured cube center, with a relative yaw between −45° and +45°. It may place the cube on the paper. Like `pick_place`, it approaches the rough center, waits for a fresh RGB-D cube pose after arrival, and plans the descent using the refined center and yaw. Pilz checks the transfer before closing the jaws and models the attached cube during lift, transfer and descent. Use `-y` to skip step confirmations. Keep resets outside the recorded task episode. Use the next episode’s observed cube pose as its initial state.
 
 ## Random starting view
 

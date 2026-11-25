@@ -1,0 +1,40 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Fixed Frame: base_link
+    Background Color: 45; 45; 48
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 0.1
+      Plane Cell Count: 18
+    - Class: moveit_rviz_plugin/PlanningScene
+      Name: Start pose and table
+      Enabled: true
+      Planning Scene Topic: /monitored_planning_scene
+      Scene Geometry:
+        Scene Color: 148; 135; 115
+        Scene Alpha: 0.8
+      Scene Robot:
+        Robot Alpha: 0.22
+    - Class: moveit_rviz_plugin/Trajectory
+      Name: Planned motion
+      Enabled: true
+      Trajectory Topic: /display_planned_path
+      Loop Animation: true
+      State Display Time: REALTIME
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 1.7
+      Focal Point: {X: 0.36, Y: -0.08, Z: 0.24}
+      Pitch: 0.44
+      Yaw: 5.45
+Window Geometry:
+  Width: 1160
+  Height: 780
