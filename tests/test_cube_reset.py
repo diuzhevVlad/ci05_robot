@@ -10,6 +10,8 @@ import yaml
 from ci05_manipulator.model import assemble
 from ci05_pick_place.planning import Planner, rotation
 from ci05_pick_place.node import PickPlace
+from ci05_pick_place.detection import POSE_WINDOW
+from geometry_msgs.msg import PoseStamped
 from ci05_pick_place.table_camera import table_workspace
 from ci05_pick_place.reset import release_pose, sample_reset_pose
 
@@ -35,16 +37,41 @@ class CubeResetTest(unittest.TestCase):
         node.move.return_value = 123.4
         node.observation.return_value = refined, .3
         node.joints.return_value = np.zeros(6)
-        node.planner.descend.return_value = (np.zeros((2, 6)), np.zeros((2, 6)))
+        node.planner.descend.return_value = np.zeros((2, 6)), np.array([0., 1.])
+        node.pose.return_value = refined, -.4
         for floor in [-math.inf, .012]:
             with self.subTest(floor=floor):
+                node.fresh.return_value = None if floor < 0 else Mock()
+                if node.fresh.return_value is not None:
+                    node.fresh.return_value.header.frame_id = 'base_link'
                 cube, _, _ = PickPlace.descend_to_cube(node, floor)
+                self.assertEqual(node.planner.approach.call_args.args[-1], None if floor < 0 else -.4)
                 node.observation.assert_called_with('cube', 123.4)
                 _, planned, yaw, table = node.planner.descend.call_args.args
                 np.testing.assert_allclose(planned, refined)
                 np.testing.assert_equal(cube, planned)
                 self.assertAlmostEqual(table, refined[2] - .02)
                 self.assertEqual(yaw, .3)
+
+    def test_survey_reads_only_post_arrival_frames(self):
+        node = Mock()
+        node.pose = PickPlace.pose
+        frames = []
+        for i in range(1, POSE_WINDOW + 1):
+            msg = PoseStamped()
+            msg.header.frame_id = 'base_link'
+            msg.header.stamp.sec = 2
+            msg.header.stamp.nanosec = i * 40_000_000
+            msg.pose.position.x = .50 if i < POSE_WINDOW else .52
+            frames.append(msg)
+        node.sample.side_effect = frames
+        target, _ = PickPlace.settled_pose(node, 'target', 2.)
+        np.testing.assert_allclose(target, [.52, 0., 0.])
+        for i, call in enumerate(node.sample.call_args_list):
+            topic, after, timeout = call.args
+            self.assertEqual(topic, '/ci05_vision/target')
+            self.assertAlmostEqual(after, 2. + i * .04)
+            self.assertLessEqual(timeout, 4.)
 
     def test_corner_calibration(self):
         k = np.array([[530., 0, 320], [0, 530., 240], [0, 0, 1.]])

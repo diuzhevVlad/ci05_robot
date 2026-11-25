@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 import math
 import time
@@ -10,8 +11,8 @@ from scipy.spatial.transform import Rotation
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from geometry_msgs.msg import Pose
-from moveit_msgs.msg import AttachedCollisionObject, PlanningSceneComponents, RobotState, CollisionObject, Constraints, MotionPlanRequest, OrientationConstraint, PositionConstraint
-from moveit_msgs.srv import ApplyPlanningScene, GetMotionPlan, GetStateValidity, GetPlanningScene
+from moveit_msgs.msg import AttachedCollisionObject, PlanningSceneComponents, RobotState, CollisionObject, Constraints, JointConstraint, MotionPlanRequest, MotionSequenceItem, MoveItErrorCodes, OrientationConstraint, PositionConstraint
+from moveit_msgs.srv import ApplyPlanningScene, GetMotionPlan, GetMotionSequence, GetStateValidity, GetPlanningScene
 from sensor_msgs.msg import JointState
 from shape_msgs.msg import SolidPrimitive
 
@@ -43,12 +44,15 @@ def table_box(x, y, z, yaw):
     return table
 
 
-def plan_pose(node, state, tcp, motion, table, objects=()):
+def update_scene(node, table, objects):
     scene = ApplyPlanningScene.Request()
     scene.scene.is_diff = scene.scene.robot_state.is_diff = True
     scene.scene.world.collision_objects = [table, *objects]
     if not call(node, ApplyPlanningScene, 'apply_planning_scene', scene).success:
         raise RuntimeError('Could not update the table')
+
+
+def motion_request(state, tcp, motion):
     pos = PositionConstraint(link_name='gripper_tcp', weight=1.)
     pos.header.frame_id = 'base_link'
     pos.constraint_region.primitives = [SolidPrimitive(type=SolidPrimitive.SPHERE, dimensions=[.0002])]
@@ -58,9 +62,15 @@ def plan_pose(node, state, tcp, motion, table, objects=()):
                                 absolute_z_axis_tolerance=.001, weight=1.)
     req = MotionPlanRequest(pipeline_id='pilz', planner_id=motion, group_name='arm', start_state=state,
                             num_planning_attempts=1, allowed_planning_time=5.,
-                            max_velocity_scaling_factor=.1 if motion == 'LIN' else 1.,
-                            max_acceleration_scaling_factor=.1 if motion == 'LIN' else 1.)
+                            max_velocity_scaling_factor=.30 if motion == 'LIN' else .60,
+                            max_acceleration_scaling_factor=.25 if motion == 'LIN' else .35)
     req.goal_constraints = [Constraints(position_constraints=[pos], orientation_constraints=[rot])]
+    return req
+
+
+def plan_pose(node, state, tcp, motion, table, objects=()):
+    update_scene(node, table, objects)
+    req = motion_request(state, tcp, motion)
     response = call(node, GetMotionPlan, 'plan_kinematic_path',
                     GetMotionPlan.Request(motion_plan_request=req)).motion_plan_response
     if response.error_code.val != 1:
@@ -121,7 +131,7 @@ class PilzPlanner(Planner):
         self.attached = [AttachedCollisionObject(link_name='gripper_tcp', object=cube, touch_links=fingers)]
 
     def place(self, center, yaw):
-        cube = self.attached[0].object
+        cube = deepcopy(self.attached[0].object)
         cube.header.frame_id = 'base_link'
         cube.primitive_poses = [pose_msg(center, Rotation.from_euler('z', yaw).as_matrix())]
         self.objects = [cube]
@@ -130,11 +140,14 @@ class PilzPlanner(Planner):
     def motion(self, kind, q, xyz, orientation, table, opening):
         tcp = self.frames(q)[0]['gripper_tcp']
         if np.linalg.norm(xyz - tcp[:3, 3]) < .0001 and np.linalg.norm(orientation - tcp[:3, :3]) < .0001:
-            return np.array([q])
+            return np.array([q]), np.array([0.])
         # Allow numerical contact with the support at lift-off.
         support = table_box(*self.table_center, table - (.0002 if self.lifting_off else 0.),
                             self.table_yaw)
         plan = plan_pose(self.client, self.state(q, opening), pose_msg(xyz, orientation), kind, support, self.objects)
+        return self.checked_path(plan, q, xyz, orientation, table, opening)
+
+    def checked_path(self, plan, q, xyz, orientation, table, opening):
         path = np.array([pt.positions for pt in plan.points])[:, [plan.joint_names.index(n) for n in JOINTS]]
         if np.max(abs(path[0] - q)) > .0002:
             raise ValueError('Unexpected Pilz start')
@@ -144,14 +157,15 @@ class PilzPlanner(Planner):
             raise ValueError('Unexpected Pilz endpoint')
         for joints in path:
             self.check_pose(joints, *self.frames(joints, opening), table)
-        return path
+        times = np.array([pt.time_from_start.sec + pt.time_from_start.nanosec * 1e-9 for pt in plan.points])
+        return path, times
 
     def line(self, q, xyz, orientation, table, opening):
         return self.motion('LIN', q, xyz, orientation, table, opening)
 
-    def approach(self, q, cube, table):
+    def approach(self, q, cube, table, cube_yaw=None):
         tcp = self.frames(q)[0]['gripper_tcp']
-        yaw = np.arctan2(tcp[1, 0], tcp[0, 0])
+        yaw = cube_yaw if cube_yaw is not None else np.arctan2(tcp[1, 0], tcp[0, 0])
         paths = []
         for side in range(4):
             orientation = rotation([0, 0, yaw + side * np.pi / 2]) @ rotation([np.pi, 0, 0])
@@ -160,24 +174,120 @@ class PilzPlanner(Planner):
             except ValueError:
                 continue
         if not paths:
+            if cube_yaw is not None:
+                return self.approach(q, cube, table)
             raise ValueError('No valid approach')
-        return min(paths, key=lambda path: abs(np.diff(path, axis=0)).sum())
+        return min(paths, key=lambda path: abs(np.diff(path[0], axis=0)).sum())
 
     def descend(self, q, cube, yaw, table):
         tcp = self.frames(q)[0]['gripper_tcp']
         wrist_yaw = np.arctan2(tcp[1, 0], tcp[0, 0])
         side = round((wrist_yaw - yaw) / (np.pi / 2))
         orientation = rotation([0, 0, yaw + side * np.pi / 2]) @ rotation([np.pi, 0, 0])
-        above = np.r_[cube[:2], max(tcp[2, 3], cube[2] + .060)]
-        aligned = self.line(q, above, orientation, table, 1.)
-        down = self.line(aligned[-1], cube + [0, 0, .007], orientation, table, 1.)
-        return aligned, down
+        goal = cube + [0, 0, .007]
+        if (np.linalg.norm(cube[:2] - tcp[:2, 3]) < .0002 and
+                Rotation.from_matrix(orientation @ tcp[:3, :3].T).magnitude() < .001):
+            return self.line(q, goal, orientation, table, 1.)
+        # Align while approaching the cube; finish the turn above its top face.
+        above = cube + [0, 0, .040]
+        return self.blended_lower('LIN', q, above, goal, orientation, table, 1.)
+
+    def blended_lower(self, kind, q, corner, goal, orientation, table, opening):
+        start = self.frames(q)[0]['gripper_tcp']
+        distance = np.linalg.norm(corner - start[:3, 3])
+        if distance < .0001 and np.linalg.norm(orientation - start[:3, :3]) < .0001:
+            return self.line(q, goal, orientation, table, opening)
+        radius = min(.012 if kind == 'LIN' else .020, .4 * distance, .4 * (corner[2] - goal[2]))
+        support = table_box(*self.table_center, table, self.table_yaw)
+        update_scene(self.client, support, self.objects)
+        first = motion_request(self.state(q, opening), pose_msg(corner, orientation), kind)
+        lower = motion_request(RobotState(), pose_msg(goal, orientation), 'LIN')
+        request = GetMotionSequence.Request()
+        request.request.items = [
+            MotionSequenceItem(req=first, blend_radius=radius),
+            MotionSequenceItem(req=lower)]
+        return self.sequence_result(request, q, goal, orientation, table, opening)
+
+    def sequence_result(self, request, q, goal, orientation, table, opening):
+        result = call(self.client, GetMotionSequence, 'plan_sequence_path', request).response
+        if result.error_code.val == MoveItErrorCodes.FAILURE:
+            # Pilz reports blend acceleration failures as generic FAILURE.
+            for item in request.request.items:
+                item.req.max_velocity_scaling_factor *= .5
+                item.req.max_acceleration_scaling_factor *= .25
+            result = call(self.client, GetMotionSequence, 'plan_sequence_path', request).response
+        if result.error_code.val != 1 or len(result.planned_trajectories) != 1:
+            raise ValueError(f'Pilz sequence failed: {result.error_code.val} {result.error_code.message}')
+        plan = result.planned_trajectories[0].joint_trajectory
+        return self.checked_path(plan, q, goal, orientation, table, opening)
+
+    def route(self, q, steps, table, opening, home=None):
+        """Plan one continuous arm motion. Only the final waypoint may be a joint goal."""
+        start = self.frames(q)[0]['gripper_tcp']
+        poses = [start]
+        kinds = []
+        for i, (kind, pose) in enumerate(steps):
+            joint_goal = home is not None and i == len(steps) - 1
+            if not joint_goal and np.allclose(pose, poses[-1], atol=1e-5):
+                continue
+            poses.append(pose)
+            kinds.append(kind)
+        if not kinds:
+            return np.array([q]), None
+        req = GetMotionSequence.Request()
+        for i, kind in enumerate(kinds, 1):
+            pose = poses[i]
+            state = self.state(q, opening) if i == 1 else RobotState()
+            item = motion_request(state, pose_msg(pose[:3, 3], pose[:3, :3]), kind)
+            radius = 0.
+            if i < len(kinds):
+                radius = min(.008, .35 * np.linalg.norm(pose[:3, 3] - poses[i-1][:3, 3]),
+                             .35 * np.linalg.norm(pose[:3, 3] - poses[i+1][:3, 3]))
+            elif home is not None:
+                item.goal_constraints = [Constraints(joint_constraints=[
+                    JointConstraint(joint_name=name, position=float(value), tolerance_above=.0001,
+                                    tolerance_below=.0001, weight=1.) for name, value in zip(JOINTS, home)])]
+            req.request.items.append(MotionSequenceItem(req=item, blend_radius=radius))
+        update_scene(self.client, table_box(*self.table_center, table, self.table_yaw), self.objects)
+        path, times = self.sequence_result(req, q, pose[:3, 3], pose[:3, :3], table, opening)
+        if home is not None and np.max(abs(path[-1] - home)) > .0002:
+            raise ValueError('Unexpected return joint pose')
+        return path, times
 
     def ptp(self, q, xyz, orientation, table, opening):
         return self.motion('PTP', q, xyz, orientation, table, opening)
 
-    def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening):
-        q, times, v, a = super().cartesian_trajectory(path, joint_speed, tcp_speed, table, opening)
+    def check_work_surface(self, trajectory, opening, cube, target, transit):
+        q, times, v, a = trajectory
+        curve = BPoly.from_derivatives(times, np.stack((q, v, a), axis=1))
+        samples = np.union1d(times, np.linspace(0., times[-1], int(np.ceil(times[-1] / .04)) + 1))
+        if self.attached:
+            box = self.attached[0].object.primitive_poses[0]
+            offset = np.array([box.position.x, box.position.y, box.position.z])
+            r = box.orientation
+            axes = Rotation.from_quat([r.x, r.y, r.z, r.w]).as_matrix()
+        for joints in curve(samples):
+            frames, _ = self.frames(joints, opening)
+            tcp = frames['gripper_tcp']
+            height = transit
+            if np.linalg.norm(tcp[:2, 3] - cube[:2]) < .015:
+                height = cube[2] - CUBE / 2
+            elif np.linalg.norm(tcp[:2, 3] - target[:2]) < .015:
+                height = target[2]
+            if self.clearance(frames, height) < .005:
+                raise ValueError('Insufficient table clearance')
+            if self.attached:
+                bottom = tcp[2, 3] + tcp[2, :3] @ offset - CUBE / 2 * np.abs(tcp[2, :3] @ axes).sum()
+                if bottom < height - .0002:
+                    raise ValueError('Insufficient cube clearance')
+
+    def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening, knot_times=None):
+        q, times, v, a = super().cartesian_trajectory(path, joint_speed, tcp_speed, table, opening, knot_times)
+        self.validate_motion((q, times, v, a), opening)
+        return q, times, v, a
+
+    def validate_motion(self, trajectory, opening):
+        q, times, v, a = trajectory
         curve = BPoly.from_derivatives(times, np.stack((q, v, a), axis=1))
         if not self.validity.wait_for_service(timeout_sec=8.):
             raise RuntimeError('Unavailable service: check_state_validity')
@@ -194,4 +304,3 @@ class PilzPlanner(Planner):
                         raise RuntimeError('State validity check timed out')
                     if not future.result().valid:
                         raise ValueError('Smoothed motion is in collision')
-        return q, times, v, a

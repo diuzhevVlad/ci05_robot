@@ -10,6 +10,7 @@
     enable_motion: false
     allow_retarget: false  # Enable explicitly for continuous slider control.
     speed_percent: 10
+    closing_speed_percent: 50
     torque_percent: 20
     motion_timeout: 15.0
     joint_name: gripper_joint

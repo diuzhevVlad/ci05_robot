@@ -4,7 +4,7 @@ from scipy.interpolate import BPoly
 from scipy.spatial.transform import Rotation
 
 from ci05_pick_place.node import joint_trajectory, run_node
-from ci05_pick_place.planning import JOINTS
+from ci05_pick_place.planning import AUXILIARY_PLAYBACK_RATE, JOINTS, JOINT_SPEED, TCP_SPEED, scale_timing
 
 
 def test_motion(node, motion):
@@ -23,8 +23,8 @@ def test_motion(node, motion):
         sign = 1 if model.table_center[1] >= start[1, 3] else -1
         offset = np.array([0., sign * .020, 0.])
         prompt = f'PTP {20 * sign:+d} mm Y'
-    knots = model.motion(motion, q, start[:3, 3] + offset, start[:3, :3], z, opening)
-    path, times, v, a = model.cartesian_trajectory(knots, np.deg2rad(3), .01, z, opening)
+    knots, knot_times = model.motion(motion, q, start[:3, 3] + offset, start[:3, :3], z, opening)
+    path, times, v, a = model.cartesian_trajectory(knots, JOINT_SPEED, TCP_SPEED, z, opening, knot_times)
     curve = BPoly.from_derivatives(times, np.stack((path, v, a), axis=1))
     final_xyz = model.frames(path[-1])[0]['gripper_tcp'][:3, 3]
     if np.linalg.norm(final_xyz - start[:3, 3] - offset) > .0005:
@@ -36,6 +36,7 @@ def test_motion(node, motion):
         if (np.linalg.norm(delta - nearest) > .0005
                 or Rotation.from_matrix(pose[:3, :3] @ start[:3, :3].T).magnitude() > .003):
             raise ValueError('Unexpected motion path')
+    path, times, v, a = scale_timing((path, times, v, a), AUXILIARY_PLAYBACK_RATE)
     trajectory = joint_trajectory(path, times, v, a)
     node.display.publish(DisplayTrajectory(trajectory_start=model.state(q, opening),
                          trajectory=[RobotTrajectory(joint_trajectory=trajectory)]))

@@ -24,15 +24,15 @@ class RandomStartTest(unittest.TestCase):
 
         def plan(start, xyz, orientation, table, opening):
             tcp[:3, :3], tcp[:3, 3] = orientation, xyz
-            return np.array([start, start + .1])
+            return np.array([start, start + .1]), np.array([0., 1.])
 
         planner.ptp.side_effect = plan
         for seed in (2, 13):
             tcp[:] = np.diag([1., -1., -1., 1.])
             tcp[2, 3] = .3
             paths = plan_start(planner, q, 1., mount, intrinsics, workspace, np.random.default_rng(seed))
-            np.testing.assert_array_equal(paths[0][0], q)
-            camera = planner.frames(paths[-1][-1])[0]['gripper_tcp'] @ mount
+            np.testing.assert_array_equal(paths[0][0][0], q)
+            camera = planner.frames(paths[-1][0][-1])[0]['gripper_tcp'] @ mount
             self.assertGreaterEqual(view_coverage(camera, grid, *intrinsics), .5)
             goals.append(camera[:3, 3])
         self.assertGreater(np.linalg.norm(goals[0] - goals[1]), .01)

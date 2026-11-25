@@ -12,8 +12,18 @@ from scipy.interpolate import BPoly, make_interp_spline
 JOINTS = [f'joint{i}' for i in range(1, 7)]
 
 
-JOINT_ACCEL = np.deg2rad(10.)
-JOINT_JERK = np.deg2rad(40.)
+TCP_SPEED = .18  # m/s
+JOINT_SPEED = np.deg2rad(18.)
+JOINT_ACCEL = np.deg2rad(25.)
+JOINT_JERK = np.deg2rad(120.)
+
+
+AUXILIARY_PLAYBACK_RATE = 1.5
+
+
+def scale_timing(trajectory, rate):
+    positions, times, velocities, accelerations = trajectory
+    return positions, times / rate, velocities * rate, accelerations * rate**2
 
 
 def motion_profile(distance, speed, acceleration, jerk):
@@ -111,21 +121,27 @@ class Planner:
         jacobian = np.vstack((np.cross(axes, tcp[:3, 3] - pivots).T, np.array(axes).T))
         return frames, jacobian
 
-    def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening):
+    def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening, knot_times=None):
         """Time a Cartesian IK path and bound the quintic interpolation sent to ROS."""
         if not all(np.isfinite(v) and v > 0 for v in (joint_speed, tcp_speed)):
             raise ValueError('Speed limits must be finite and positive')
         steps = np.max(np.abs(np.diff(path, axis=0)), axis=1)
-        path = path[np.r_[True, steps > 1e-9]]
+        keep = np.r_[True, steps > 1e-9]
+        path = path[keep]
         zeros = np.zeros(len(JOINTS))
         if len(path) == 1:
             self.check_pose(path[0], *self.frames(path[0], opening), table)
             return np.repeat(path, 2, axis=0), np.array([0., .04]), np.zeros((2, 6)), np.zeros((2, 6))
 
-        arc = np.r_[0., np.cumsum(np.max(np.abs(np.diff(path, axis=0)), axis=1))]
-        profile = motion_profile(arc[-1], joint_speed, JOINT_ACCEL, JOINT_JERK)
-        times = np.array([0., *(profile.get_first_time_at_position(0, s) for s in arc[1:-1]),
-                          profile.duration])
+        if knot_times is None:
+            arc = np.r_[0., np.cumsum(np.max(np.abs(np.diff(path, axis=0)), axis=1))]
+            profile = motion_profile(arc[-1], joint_speed, JOINT_ACCEL, JOINT_JERK)
+            times = np.array([0., *(profile.get_first_time_at_position(0, s) for s in arc[1:-1]),
+                              profile.duration])
+        else:
+            times = knot_times[keep] - knot_times[0]
+            if np.any(np.diff(times) <= 0):
+                raise ValueError('Invalid Pilz sequence timing')
         rest = [(1, zeros), (2, zeros)]
         spline = make_interp_spline(times, path, k=5, bc_type=(rest, rest))
         velocity, acceleration = spline(times, 1), spline(times, 2)

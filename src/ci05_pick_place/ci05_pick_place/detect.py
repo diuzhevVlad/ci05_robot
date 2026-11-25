@@ -13,7 +13,7 @@ from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .detection import approach_center, find_cube, find_target, stable_pose
+from .detection import POSE_WINDOW, approach_center, find_cube, find_target, stable_pose
 
 
 class Vision(Node):
@@ -30,7 +30,7 @@ class Vision(Node):
         self.sync = ApproximateTimeSynchronizer(self.images, queue_size=5, slop=.015)
         self.pending = deque(maxlen=8)
         self.sync.registerCallback(lambda rgb, depth: self.pending.append((rgb, depth)))
-        self.history = {name: deque(maxlen=10) for name in ('cube', 'target')}
+        self.history = {name: deque(maxlen=POSE_WINDOW) for name in ('cube', 'target')}
         self.poses = {name: self.create_publisher(PoseStamped, '~/' + name, 1) for name in self.history}
         self.center_pub = self.create_publisher(PointStamped, '~/approach_center', 1)
         self.last_stamp = None

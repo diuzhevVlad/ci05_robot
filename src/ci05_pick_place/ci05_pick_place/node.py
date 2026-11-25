@@ -20,15 +20,13 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import String, UInt16
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from .detection import CUBE
-from .planning import JOINTS
+from .detection import CUBE, POSE_WINDOW
+from .planning import AUXILIARY_PLAYBACK_RATE, JOINTS, JOINT_SPEED, TCP_SPEED, scale_timing
 from .pilz import PilzPlanner
 from .table_camera import workspace_file
 from moveit_msgs.msg import DisplayTrajectory, RobotTrajectory
 
 
-JOINT_SPEED_DEG_S = 10.0
-TCP_SPEED_MM_S = 150.0
 TRANSFER_HEIGHT = .100  # metres above the pickup pose
 
 
@@ -67,6 +65,7 @@ class PickPlace(Node):
     def __init__(self, assume_yes=False, name='pick_place'):
         super().__init__(name)
         self.assume_yes = assume_yes
+        self.bag = None
         self.latest = {}
         self.subscribe(String, '/robot_description', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.subscribe(JointState, '/joint_states', qos_profile_sensor_data)
@@ -104,6 +103,16 @@ class PickPlace(Node):
         msg = self.sample('/ci05_vision/' + name, after, timeout)
         return self.pose(msg, name)
 
+    def settled_pose(self, name, stopped):
+        # Flush moving-camera frames from the detector's rolling estimate.
+        after = stopped
+        deadline = time.monotonic() + 4
+        for _ in range(POSE_WINDOW):
+            msg = self.sample('/ci05_vision/' + name, after, deadline - time.monotonic())
+            stamp = msg.header.stamp
+            after = stamp.sec + stamp.nanosec * 1e-9
+        return self.pose(msg, name)
+
     @staticmethod
     def pose(msg, name):
         p, r = msg.pose.position, msg.pose.orientation
@@ -135,7 +144,10 @@ class PickPlace(Node):
             self.check_start(before)
         if guard:
             guard()
-        self.command.publish(UInt16(data=target))
+        command = UInt16(data=target)
+        self.command.publish(command)
+        if self.bag:
+            self.bag.command(self.command.topic_name, command)
         moving = False
 
         def completed():
@@ -158,16 +170,18 @@ class PickPlace(Node):
         if max(abs(self.joints() - q)) > .004:
             raise ValueError('Arm moved')
 
-    def move(self, step, *paths, table, opening, guard=None, stop_when=None):
+    def move(self, step, *paths, table, opening, guard=None, stop_when=None, timing_factor=1.):
         segments = []
         elapsed = 0.
-        for path in paths:
+        for path, times in paths:
+            knot_times = times * timing_factor if times is not None else None
             q, t, v, a = self.planner.cartesian_trajectory(
-                path, math.radians(JOINT_SPEED_DEG_S), TCP_SPEED_MM_S / 1000, table, opening)
+                path, JOINT_SPEED, TCP_SPEED, table, opening, knot_times)
             first = 1 if segments else 0
             segments.append((q[first:], elapsed + t[first:], v[first:], a[first:]))
             elapsed += t[-1]
         trajectory = tuple(np.concatenate(parts) for parts in zip(*segments))
+        trajectory = scale_timing(trajectory, AUXILIARY_PLAYBACK_RATE)
         state = self.planner.state(trajectory[0][0], opening)
         self.display.publish(DisplayTrajectory(trajectory_start=state,
                              trajectory=[RobotTrajectory(joint_trajectory=joint_trajectory(*trajectory))]))
@@ -190,6 +204,8 @@ class PickPlace(Node):
             handle = resolve(sent, 4)
             if not handle.accepted:
                 raise RuntimeError('Trajectory rejected')
+            if self.bag:
+                self.bag.command('/pick_place/trajectory', goal.trajectory)
             finished = handle.get_result_async()
             if stop_when:
                 deadline = time.monotonic() + elapsed + 5
@@ -241,13 +257,16 @@ class PickPlace(Node):
                 raise ValueError('Gripper moved')
 
         start_q = self.joints()
-        arrived = self.move('Approach', self.planner.approach(start_q, center, table), table=table, opening=1.)
+        msg = self.fresh('/ci05_vision/cube')
+        cube_yaw = self.pose(msg, 'cube')[1] if msg is not None and msg.header.frame_id == 'base_link' else None
+        approach = self.planner.approach(start_q, center, table, cube_yaw)
+        arrived = self.move('Approach', approach, table=table, opening=1.)
         cube, yaw = self.observation('cube', arrived)
         table = cube[2] - CUBE / 2
-        descent = self.planner.descend(self.joints(), cube, yaw, table)
-        self.move('Descend', *descent, table=table, opening=1., guard=cube_present)
+        descent, times = self.planner.descend(self.joints(), cube, yaw, table)
+        self.move('Descend', (descent, times), table=table, opening=1., guard=cube_present, timing_factor=.5)
 
-        return cube, yaw, descent[-1][-1]
+        return cube, yaw, descent[-1]
 
     def run_planned(self, task):
         client = Node(self.get_name() + '_planning_client')
@@ -258,87 +277,14 @@ class PickPlace(Node):
         finally:
             client.destroy_node()
 
-    def episode(self):
-        start = self.planner.frames(self.joints())[0]['gripper_tcp'].copy()
-        min_table_z = self.planner.workspace.get('table_z')
-        if min_table_z is None:
-            raise ValueError('Teach the table first: reset_cube --teach')
-        cube, cube_yaw, pickup_q = self.descend_to_cube(min_table_z)
-        table = cube[2] - CUBE / 2
-
-        def plan_line(xyz, opening):
-            q = self.joints()
-            orientation = self.planner.frames(q)[0]['gripper_tcp'][:3, :3]
-            return self.planner.line(q, xyz, orientation, table, opening)
-
-        def tcp_position():
-            return self.planner.frames(self.joints())[0]['gripper_tcp'][:3, 3]
-
-        self.grip('Grasp', 5900, table)
-        grasp_pose = self.planner.frames(self.joints())[0]['gripper_tcp']
-        pickup = grasp_pose[:3, 3]
-        grasp_orientation = grasp_pose[:3, :3]
-
-        cube_offset = cube - pickup
-        self.check_start(pickup_q)
-        self.holding()
-        opening = 1 - int(self.grip_state()[1]['position']) / 9000
-        self.planner.attach(grasp_pose, cube, cube_yaw)
-        self.planner.lifting_off = True
-        raised = pickup + [0, 0, .060]
-        up = plan_line(raised, opening)
-        retreat = np.r_[start[:2, 3], max(start[2, 3], raised[2])]
-        back = self.planner.ptp(up[-1], retreat, start[:3, :3], table, opening)
-        lift_started = self.get_clock().now().nanoseconds * 1e-9
-        target = None
-        cleared = False
-
-        def target_visible():
-            nonlocal target, cleared
-            self.holding()
-            if not cleared:
-                cleared = tcp_position()[2] >= pickup[2] + .059
-            msg = self.fresh('/ci05_vision/target', lift_started)
-            if cleared and msg is not None:
-                target, _ = self.pose(msg, 'target')
-                return True
-            return False
-
-        arrived = self.move('Lift', up, back, table=table, opening=opening,
-                            stop_when=target_visible, guard=self.holding)
-        self.planner.lifting_off = False
-        if target is None:
-            target, _ = self.observation('target', arrived)
-
-        table = target[2]
-        height = min(tcp_position()[2], pickup[2] + TRANSFER_HEIGHT)
-        above = np.r_[target[:2] - cube_offset[:2], height]
-
-        def target_present():
-            self.holding()
-            if np.linalg.norm(self.observation('target')[0] - target) > .008:
-                raise ValueError('Target moved')
-
-        opening = 1 - int(self.grip_state()[1]['position']) / 9000
-        transit_table = max(table, min_table_z)
-        across = self.planner.ptp(self.joints(), above, grasp_orientation, transit_table, opening)
-        self.move('Transfer', across, table=transit_table, opening=opening, guard=target_present)
-        release = tcp_position()
-        release_z = table + CUBE / 2 + .015 - cube_offset[2]
-        if not 0 < release[2] - release_z < TRANSFER_HEIGHT + .025:
-            raise ValueError('Unexpected release height')
-        release[2] = release_z
-        self.move('Lower', plan_line(release, opening), table=table, opening=opening, guard=self.holding)
-        self.grip('Release', 0, table, self.holding)
-        self.planner.place(np.r_[release[:2] + cube_offset[:2], table + CUBE / 2], cube_yaw)
-        self.move('Retract', plan_line(tcp_position() + [0, 0, .035], 1.), table=table, opening=1.)
-
 
 def main():
+    from .episode import demonstrate
     parser = argparse.ArgumentParser()
     parser.add_argument('-y', action='store_true', help='Run all steps without confirmation')
+    parser.add_argument('--record', metavar='DIR', help='Save the demonstration as an MCAP bag')
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
-    run_node(PickPlace.episode, args.y, 'pick_place', planned=True)
+    run_node(lambda node: demonstrate(node, args.record), args.y, 'pick_place', planned=True)
 
 
 def run_node(task, assume_yes, name, planned=False):

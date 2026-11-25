@@ -1,10 +1,10 @@
 """Pilz planning scene for the recorded pose or an existing robot bringup."""
 from pathlib import Path
-import math
 import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from ci05_manipulator.model import installed_model
+from ci05_pick_place.planning import JOINT_ACCEL, JOINT_SPEED, TCP_SPEED
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, SetEnvironmentVariable
 from launch.conditions import IfCondition
@@ -25,18 +25,19 @@ def setup(context):
              'robot_description_kinematics.arm.kinematics_solver': 'kdl_kinematics_plugin/KDLKinematicsPlugin',
              'robot_description_kinematics.arm.kinematics_solver_timeout': .1}
     joints = semantic.findall('group_state/joint')
-    limits = {joint.get('name'): {'has_velocity_limits': True, 'max_velocity': math.radians(10),
-                                  'has_acceleration_limits': True, 'max_acceleration': math.radians(10),
-                                  'has_deceleration_limits': True, 'max_deceleration': -math.radians(10)}
+    limits = {joint.get('name'): {'has_velocity_limits': True, 'max_velocity': float(JOINT_SPEED),
+                                  'has_acceleration_limits': True, 'max_acceleration': float(JOINT_ACCEL),
+                                  'has_deceleration_limits': True, 'max_deceleration': -float(JOINT_ACCEL)}
               for joint in joints}
     pilz = {'planning_pipelines': ['pilz'], 'default_planning_pipeline': 'pilz',
+            'capabilities': 'pilz_industrial_motion_planner/MoveGroupSequenceService',
             'pilz.planning_plugins': ['pilz_industrial_motion_planner/CommandPlanner'],
             'pilz.response_adapters': ['default_planning_response_adapters/ValidateSolution',
                                        'default_planning_response_adapters/DisplayMotionPath'],
             'robot_description_planning.joint_limits': limits,
             'robot_description_planning.cartesian_limits': {
-                'max_trans_vel': .15, 'max_trans_acc': .12, 'max_trans_dec': -.12,
-                'max_rot_vel': math.radians(10)},
+                'max_trans_vel': TCP_SPEED, 'max_trans_acc': .12, 'max_trans_dec': -.12,
+                'max_rot_vel': float(JOINT_SPEED)},
             'allow_trajectory_execution': False, 'publish_robot_description_semantic': True,
             'publish_planning_scene': True, 'publish_geometry_updates': True,
             'publish_state_updates': True, 'publish_transforms_updates': True}

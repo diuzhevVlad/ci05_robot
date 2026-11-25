@@ -4,6 +4,7 @@ import numpy as np
 
 CUBE = 0.040
 TARGET = 0.090
+POSE_WINDOW = 10
 
 
 def rays(pixels, k, distortion):

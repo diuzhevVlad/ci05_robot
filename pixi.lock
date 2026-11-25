@@ -227,6 +227,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/linux-64/libzlib-1.3.2-h25fd6f3_3.conda
       - conda: https://prefix.dev/conda-forge/linux-64/lttng-ust-2.13.9-hf5eda4c_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/lxml-6.1.3-py314h9a24db0_2.conda
+      - conda: https://prefix.dev/conda-forge/linux-64/lz4-4.4.5-py314h5c3a8f0_3.conda
       - conda: https://prefix.dev/conda-forge/linux-64/lz4-c-1.11.1-hee9eb32_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/lzo-2.10-hebe6cf0_1003.conda
       - conda: https://prefix.dev/conda-forge/linux-64/markupsafe-3.0.4-py314h93e9acf_5.conda
@@ -277,6 +278,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/linux-64/snappy-1.3.1-h34e00bb_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/spdlog-1.17.0-hb6aa676_2.conda
       - conda: https://prefix.dev/conda-forge/linux-64/spirv-tools-2026.4-h7148c6a_2.conda
+      - conda: https://prefix.dev/conda-forge/linux-64/sqlite-3.54.1-h9ffa6c4_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/svt-av1-4.3.0-hd2095e1_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/tbb-2023.1.0-haa8c3ee_2.conda
       - conda: https://prefix.dev/conda-forge/linux-64/tinyxml2-11.0.0-hee9eb32_1.conda
@@ -426,9 +428,11 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-realsense2-camera-4.58.4-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-robot-state-publisher-3.5.6-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-ros2action-0.40.9-hb0f4dca_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-ros2bag-0.33.4-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-ros2launch-0.29.9-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-ros2run-0.40.9-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-ros2topic-0.40.9-hb0f4dca_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rosbag2-storage-mcap-0.33.4-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rqt-gui-py-1.10.6-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rviz2-15.2.6-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-sensor-msgs-5.9.3-hb0f4dca_30.conda
@@ -501,6 +505,7 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-joint-state-publisher-2.4.3-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-joint-state-publisher-gui-2.4.3-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-kdl-parser-3.0.1-np2py314habcfd04_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-keyboard-handler-0.5.1-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-laser-geometry-2.11.3-np2py314habcfd04_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-launch-3.9.8-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-launch-ros-0.29.9-np2py314h53a0733_30.conda
@@ -510,7 +515,9 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-libstatistics-collector-2.1.2-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-libyaml-vendor-1.8.1-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-lifecycle-msgs-2.4.5-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-lz4-cmake-module-0.33.4-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-map-msgs-2.6.1-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-mcap-vendor-0.33.4-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-message-filters-7.4.2-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-common-2.15.2-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-core-2.15.2-np2py314h18e3c00_30.conda
@@ -572,11 +579,21 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros-environment-4.5.1-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros-workspace-1.0.3-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros2action-0.40.9-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros2bag-0.33.4-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros2cli-0.40.9-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros2launch-0.29.9-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros2pkg-0.40.9-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros2run-0.40.9-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros2topic-0.40.9-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-compression-0.33.4-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-cpp-0.33.4-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-interfaces-0.33.4-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-py-0.33.4-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-storage-0.33.4-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-storage-default-plugins-0.33.4-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-storage-mcap-0.33.4-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-storage-sqlite3-0.33.4-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-transport-0.33.4-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosgraph-msgs-2.4.5-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosidl-adapter-5.2.1-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosidl-buffer-5.2.1-np2py314h53a0733_30.conda
@@ -652,6 +669,7 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-warehouse-ros-2.0.9-np2py314h7aa11b5_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-yaml-cpp-vendor-9.2.1-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-zenoh-cpp-vendor-0.10.6-np2py314hc614d3d_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-zstd-cmake-module-0.33.4-np2py314h53a0733_30.conda
       - pypi: https://files.pythonhosted.org/packages/6b/89/2a844506d49651e9aa1af6ef95b6bd8031cb1d5a4375edec6155037e04cf/scipy-1.18.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
       - pypi: https://files.pythonhosted.org/packages/c3/78/3dc19956097ac690f885e4d8e979f3905977ff546f6bdb7386d73e3f31f8/ruckig-0.19.4-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
 packages:
@@ -4202,6 +4220,23 @@ packages:
   run_exports: {}
   size: 1736272
   timestamp: 1794836053040
+- conda: https://prefix.dev/conda-forge/linux-64/lz4-4.4.5-py314h5c3a8f0_3.conda
+  sha256: a6093d3d87f10800c3f5b4e4160792fd021f8d00e7e82b3b5b2e621d36307f2a
+  md5: d318dde5dca49b02d3d254e76e167ef6
+  depends:
+  - python
+  - lz4-c
+  - __glibc >=2.17,<3.0.a0
+  - libgcc >=15
+  - python_abi 3.14.* *_cp314
+  - lz4-c >=1.11.1,<1.12.0a0
+  license: BSD-3-Clause
+  license_family: BSD
+  purls:
+  - pkg:pypi/lz4?source=hash-mapping
+  run_exports: {}
+  size: 44571
+  timestamp: 1794480686775
 - conda: https://prefix.dev/conda-forge/linux-64/lz4-c-1.11.1-hee9eb32_0.conda
   sha256: e66dc54f3f3547f1988dc3ef606f2790d7fde24037ffd0a19b4f58e2895f4183
   md5: abddcdd766eb50dd342df795364ce470
@@ -5154,6 +5189,24 @@ packages:
     - spirv-tools >=2026,<2027.0a0
   size: 2433353
   timestamp: 1792238119949
+- conda: https://prefix.dev/conda-forge/linux-64/sqlite-3.54.1-h9ffa6c4_0.conda
+  sha256: 75d479f5eef99880e81f4502376ace68b6920c02b28212e318f1b5c017c71f1a
+  md5: 3a2bfdc9f738f803c8f075915bd24701
+  depends:
+  - __glibc >=2.17,<3.0.a0
+  - icu >=78.3,<79.0a0
+  - libgcc >=15
+  - libsqlite 3.54.1 h13e7031_0
+  - libzlib >=1.3.2,<2.0a0
+  - ncurses >=6.6,<7.0a0
+  - readline >=8.3,<9.0a0
+  license: blessing
+  purls: []
+  run_exports:
+    weak:
+    - libsqlite >=3.54.1,<4.0a0
+  size: 219640
+  timestamp: 1792175590432
 - conda: https://prefix.dev/conda-forge/linux-64/svt-av1-4.3.0-hd2095e1_0.conda
   sha256: d62ac113acb5cf1b1bed396a5795f0fcf921b44480081c4a70b6a4635a386fee
   md5: bd557520de10d8a66580c6b78da53b22
@@ -7125,6 +7178,15 @@ packages:
   run_exports: {}
   size: 2070
   timestamp: 1792758338949
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-ros2bag-0.33.4-hb0f4dca_30.conda
+  sha256: ad80bf39563a5401d6f6325fad75177cdbc0f2f6e446d2c7cce7cb7e06af388a
+  md5: 635832d4c61711d2977c52e9e412399c
+  depends:
+  - ros2-ros2bag ==0.33.4
+  - ros2-distro-mutex 0.22.* lyrical_*
+  run_exports: {}
+  size: 2053
+  timestamp: 1792766065532
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-ros2launch-0.29.9-hb0f4dca_30.conda
   sha256: 2e2011abbc9e17453c034f803045db56dd2f33baab290e8cf5c058c2109d0ada
   md5: 4cea15ca9aa7e8c65782303b66885590
@@ -7152,6 +7214,15 @@ packages:
   run_exports: {}
   size: 2062
   timestamp: 1792758344019
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rosbag2-storage-mcap-0.33.4-hb0f4dca_30.conda
+  sha256: ebb269b46c4b3c6c639f04f2894304f9703f79548c94a7e79eb369f56ae929c5
+  md5: cf4992d2debcaf76a776a26d89e02545
+  depends:
+  - ros2-rosbag2-storage-mcap ==0.33.4
+  - ros2-distro-mutex 0.22.* lyrical_*
+  run_exports: {}
+  size: 2113
+  timestamp: 1792761751620
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rqt-gui-py-1.10.6-hb0f4dca_30.conda
   sha256: a5378d08a937885e43e41ad72917197da1687b247433222f32d1cadbd1d9fc9c
   md5: 331f1d85480a24ca8bb479a205602471
@@ -8544,6 +8615,23 @@ packages:
   run_exports: {}
   size: 48856
   timestamp: 1792755326040
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-keyboard-handler-0.5.1-np2py314h53a0733_30.conda
+  sha256: ef4d89b7531d9ecbc34bca87686f4bf63bf91791d07f2bf05f5b644160bbc9c4
+  md5: 8f18c7ffbbbd5b3ab3728dbd124debaa
+  depends:
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-ros-workspace
+  - libstdcxx >=15
+  - libgcc >=15
+  - __glibc >=2.28,<3.0.a0
+  - python_abi 3.14.* *_cp314
+  - numpy >=1.25,<3
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  license: Apache-2.0
+  run_exports: {}
+  size: 57354
+  timestamp: 1792753642952
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-laser-geometry-2.11.3-np2py314habcfd04_30.conda
   sha256: 2d48727062e4035fe913a25d9095a81d6b9285990c79f203aa7562842c4458af
   md5: 8c70ce1b9a507ee06d604078f0c12835
@@ -8742,6 +8830,24 @@ packages:
   run_exports: {}
   size: 308015
   timestamp: 1792756367942
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-lz4-cmake-module-0.33.4-np2py314h53a0733_30.conda
+  sha256: 11d7cf67cff6061e718bc302d04a9f5ef3f757265e9c8532c004fd0e0818da97
+  md5: de55af3605f3ceb940042aeafb46a243
+  depends:
+  - lz4
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-ros-workspace
+  - __glibc >=2.28,<3.0.a0
+  - libgcc >=15
+  - libstdcxx >=15
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  license: Apache-2.0
+  run_exports: {}
+  size: 29225
+  timestamp: 1792753645132
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-map-msgs-2.6.1-np2py314h53a0733_30.conda
   sha256: c4f407362351ddf7bb3db272a47fa8ca50515a383d8aea944004fae505a0feb1
   md5: b13e696cf1876527e45c1dd7a8ff9811
@@ -8763,6 +8869,25 @@ packages:
   run_exports: {}
   size: 390292
   timestamp: 1792758779618
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-mcap-vendor-0.33.4-np2py314h53a0733_30.conda
+  sha256: 83ccbb4ad4bb75e67de345f8f0c27d26bcb9c2c5894797afa432e81a4b78d261
+  md5: 2d6ef2a501b2ec20a484e1d148c66add
+  depends:
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-lz4-cmake-module
+  - ros2-ros-workspace
+  - ros2-zstd-cmake-module
+  - libgcc >=15
+  - __glibc >=2.28,<3.0.a0
+  - libstdcxx >=15
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  license: Apache-2.0
+  run_exports: {}
+  size: 178254
+  timestamp: 1792754170308
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-message-filters-7.4.2-np2py314h53a0733_30.conda
   sha256: b2ffa6e86bd62ecb58ed24db3d697d54c885441a14936c48e220368736a78a2e
   md5: 23cf4ea2785ba5d94907c7bf0e30aa42
@@ -10304,6 +10429,29 @@ packages:
   run_exports: {}
   size: 62264
   timestamp: 1792758333426
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros2bag-0.33.4-np2py314h53a0733_30.conda
+  sha256: 14d937c218ba06fdf7b8384ced358bc6f4e9102b1bc77fdfa2aed726981bfd60
+  md5: ec44031974a140b9d92d7104be5e81c8
+  depends:
+  - python
+  - pyyaml
+  - ros2-ament-index-python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-rclpy
+  - ros2-ros-workspace
+  - ros2-ros2cli
+  - ros2-rosbag2-py
+  - ros2-rosbag2-storage-default-plugins
+  - __glibc >=2.28,<3.0.a0
+  - libstdcxx >=15
+  - libgcc >=15
+  - python_abi 3.14.* *_cp314
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  - numpy >=1.25,<3
+  license: Apache-2.0
+  run_exports: {}
+  size: 79599
+  timestamp: 1792766052563
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-ros2cli-0.40.9-np2py314h53a0733_30.conda
   sha256: 7589d8e590027282d12ec57f132199e0d2c592e534bad5ebed7f2ae6c6e16ca0
   md5: 97c1a078c911feab803cb94c91d7d317
@@ -10412,6 +10560,214 @@ packages:
   run_exports: {}
   size: 85342
   timestamp: 1792758339096
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-compression-0.33.4-np2py314h53a0733_30.conda
+  sha256: 2e2581112682211c3f1ed4f97a913b68180867a84305146137ac342f7d462c55
+  md5: 4c08e6dc1b4590a16b61025dfbbf4f3f
+  depends:
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-rcpputils
+  - ros2-rcutils
+  - ros2-ros-workspace
+  - ros2-rosbag2-cpp
+  - ros2-rosbag2-storage
+  - libstdcxx >=15
+  - libgcc >=15
+  - __glibc >=2.28,<3.0.a0
+  - python_abi 3.14.* *_cp314
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  - numpy >=1.25,<3
+  license: Apache-2.0
+  run_exports: {}
+  size: 167280
+  timestamp: 1792763747062
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-cpp-0.33.4-np2py314h53a0733_30.conda
+  sha256: 18a9e559d6a04138e46c9375966e044d87b37b37962e8595fb9308dc29b2655a
+  md5: 6226a3f082ca3e9963a515144bdcc173
+  depends:
+  - python
+  - ros2-ament-index-cpp
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-pluginlib
+  - ros2-rclcpp
+  - ros2-rcpputils
+  - ros2-rcutils
+  - ros2-rmw
+  - ros2-rmw-implementation
+  - ros2-ros-workspace
+  - ros2-rosbag2-storage
+  - ros2-rosidl-runtime-c
+  - ros2-rosidl-runtime-cpp
+  - ros2-rosidl-typesupport-cpp
+  - ros2-rosidl-typesupport-introspection-cpp
+  - libgcc >=15
+  - libstdcxx >=15
+  - __glibc >=2.28,<3.0.a0
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  license: Apache-2.0
+  run_exports: {}
+  size: 405451
+  timestamp: 1792763117374
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-interfaces-0.33.4-np2py314h53a0733_30.conda
+  sha256: 504d25f153b32388100bfd6f04e20008797eb71604028bfd88127692b1c1feab
+  md5: e0cf37e3726c5d0a00add3bdd1898bd3
+  depends:
+  - python
+  - ros2-builtin-interfaces
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-ros-workspace
+  - ros2-rosidl-default-runtime
+  - libgcc >=15
+  - __glibc >=2.28,<3.0.a0
+  - libstdcxx >=15
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  license: Apache-2.0
+  run_exports: {}
+  size: 713530
+  timestamp: 1792756392553
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-py-0.33.4-np2py314h53a0733_30.conda
+  sha256: 8f0eb697cb61634dfa7648b0420fb40e0257c9dda69692b4c5a556121bba0e12
+  md5: 64c8116be4fe694b0cfdb080a1b05c2c
+  depends:
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-rclpy
+  - ros2-ros-workspace
+  - ros2-rosbag2-compression
+  - ros2-rosbag2-cpp
+  - ros2-rosbag2-storage
+  - ros2-rosbag2-transport
+  - ros2-rpyutils
+  - __glibc >=2.28,<3.0.a0
+  - libgcc >=15
+  - libstdcxx >=15
+  - numpy >=1.25,<3
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  - python_abi 3.14.* *_cp314
+  license: Apache-2.0
+  run_exports: {}
+  size: 832355
+  timestamp: 1792765779017
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-storage-0.33.4-np2py314h53a0733_30.conda
+  sha256: 4e36be89efd1fe22a2f50d8db4ea2f302d1aa96f9c92008042d50e097e3ca4b5
+  md5: cc2b247ed04861b3f8b82871e981ef84
+  depends:
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-pluginlib
+  - ros2-rclcpp
+  - ros2-rcutils
+  - ros2-rmw
+  - ros2-ros-workspace
+  - ros2-yaml-cpp-vendor
+  - __glibc >=2.28,<3.0.a0
+  - libstdcxx >=15
+  - libgcc >=15
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  license: Apache-2.0
+  run_exports: {}
+  size: 252298
+  timestamp: 1792760763121
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-storage-default-plugins-0.33.4-np2py314h53a0733_30.conda
+  sha256: 4bed5b44dbba19185bc40b413fe49422eec594bd635dcef8789c02ed66d5daa0
+  md5: ee69f43d57f2038fe74a503291df212c
+  depends:
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-ros-workspace
+  - ros2-rosbag2-storage-mcap
+  - ros2-rosbag2-storage-sqlite3
+  - libgcc >=15
+  - libstdcxx >=15
+  - __glibc >=2.28,<3.0.a0
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  - python_abi 3.14.* *_cp314
+  - numpy >=1.25,<3
+  license: Apache-2.0
+  run_exports: {}
+  size: 23524
+  timestamp: 1792762426700
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-storage-mcap-0.33.4-np2py314h53a0733_30.conda
+  sha256: fb72e79b4b935fb2aca200d5f9ba42cb2d56b3f93a8d61b2101bf5ddbcf78755
+  md5: 7efbaa158722eff27a59211f6d003424
+  depends:
+  - python
+  - ros2-ament-index-cpp
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-mcap-vendor
+  - ros2-pluginlib
+  - ros2-rcutils
+  - ros2-ros-workspace
+  - ros2-rosbag2-storage
+  - __glibc >=2.28,<3.0.a0
+  - libgcc >=15
+  - libstdcxx >=15
+  - python_abi 3.14.* *_cp314
+  - numpy >=1.25,<3
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  license: Apache-2.0
+  run_exports: {}
+  size: 217312
+  timestamp: 1792761731590
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-storage-sqlite3-0.33.4-np2py314h53a0733_30.conda
+  sha256: 72f69a3d7ee6548d948dbeff235b325b0edeabe60d6103d1ef880b53a1ab354d
+  md5: cba06ad11851c92a2793fce5c4dff048
+  depends:
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-pluginlib
+  - ros2-rcpputils
+  - ros2-rcutils
+  - ros2-ros-workspace
+  - ros2-rosbag2-storage
+  - sqlite
+  - yaml-cpp
+  - libstdcxx >=15
+  - libgcc >=15
+  - __glibc >=2.28,<3.0.a0
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  - libsqlite >=3.54.1,<4.0a0
+  - numpy >=1.25,<3
+  - yaml-cpp >=0.8.0,<0.9.0a0
+  - python_abi 3.14.* *_cp314
+  license: Apache-2.0
+  run_exports: {}
+  size: 266620
+  timestamp: 1792761718420
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosbag2-transport-0.33.4-np2py314h53a0733_30.conda
+  sha256: fbbc835d15a2966236882879539afcef3f279ea09a144808691464c13c770a3b
+  md5: 4e41ab5ecc66534c9bceaee8d4796372
+  depends:
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-keyboard-handler
+  - ros2-rclcpp
+  - ros2-rclcpp-action
+  - ros2-rclcpp-components
+  - ros2-rcpputils
+  - ros2-rcutils
+  - ros2-rmw
+  - ros2-ros-workspace
+  - ros2-rosbag2-compression
+  - ros2-rosbag2-cpp
+  - ros2-rosbag2-interfaces
+  - ros2-rosbag2-storage
+  - libgcc >=15
+  - libstdcxx >=15
+  - __glibc >=2.28,<3.0.a0
+  - python_abi 3.14.* *_cp314
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  - numpy >=1.25,<3
+  license: Apache-2.0
+  run_exports: {}
+  size: 740517
+  timestamp: 1792765405347
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosgraph-msgs-2.4.5-np2py314h53a0733_30.conda
   sha256: 471c050121a92ef9b8d252c95083d2a0d8b7e6ebd0bc885de6edd3c0d5aac78b
   md5: 45a1a9f8a52bdeeba83d0d144db3bcb5
@@ -12095,6 +12451,24 @@ packages:
   run_exports: {}
   size: 25796
   timestamp: 1792751832895
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-zstd-cmake-module-0.33.4-np2py314h53a0733_30.conda
+  sha256: 236f00916d9bc2e9102d9721b21d00ed95d67c988d104805815fa2b5f456209b
+  md5: 9e57874e2456d33dc11c6dde347d5381
+  depends:
+  - python
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-ros-workspace
+  - zstd
+  - libstdcxx >=15
+  - libgcc >=15
+  - __glibc >=2.28,<3.0.a0
+  - numpy >=1.25,<3
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  - python_abi 3.14.* *_cp314
+  license: Apache-2.0
+  run_exports: {}
+  size: 28921
+  timestamp: 1792753650304
 - pypi: https://files.pythonhosted.org/packages/6b/89/2a844506d49651e9aa1af6ef95b6bd8031cb1d5a4375edec6155037e04cf/scipy-1.18.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
   name: scipy
   version: 1.18.1

@@ -30,6 +30,8 @@ class GripperNode(Node):
         for name, value in defaults.items():
             self.declare_parameter(name, value, ParameterDescriptor(read_only=True))
         self.cfg = {name: self.get_parameter(name).value for name in defaults}
+        self.cfg['closing_speed_percent'] = self.declare_parameter(
+            'closing_speed_percent', self.cfg['speed_percent'], ParameterDescriptor(read_only=True)).value
         for name in ['serial_timeout', 'state_timeout', 'poll_rate', 'motion_timeout']:
             if not math.isfinite(self.cfg[name]) or self.cfg[name] <= 0:
                 raise ValueError(f'{name} must be finite and positive')
@@ -37,7 +39,7 @@ class GripperNode(Node):
             raise ValueError('serial_timeout must not exceed state_timeout')
         if self.cfg['poll_rate'] > 100 or self.cfg['baudrate'] <= 0 or not 1 <= self.cfg['slave_id'] <= 247:
             raise ValueError('Invalid poll rate, baudrate or slave ID')
-        if any(not 1 <= self.cfg[k] <= 100 for k in ['speed_percent', 'torque_percent']):
+        if any(not 1 <= self.cfg[k] <= 100 for k in ['speed_percent', 'closing_speed_percent', 'torque_percent']):
             raise ValueError('Speed and torque must be 1..100 percent')
         if not self.cfg['joint_name']:
             raise ValueError('joint_name must not be empty')
@@ -47,6 +49,7 @@ class GripperNode(Node):
         self.commands = queue.Queue(maxsize=1)
         self.stop_event = threading.Event()
         self.snapshot = None
+        self.command_speed = self.cfg['speed_percent']
         self.busy = False
         self.fault = ''
         self.phase = 'connecting'
@@ -91,7 +94,7 @@ class GripperNode(Node):
             while not self.stop_event.is_set():
                 now = time.monotonic()
                 if target is not None and device is None:
-                    step = self.cfg['speed_percent'] * 250 * (now - previous)
+                    step = self.command_speed * 250 * (now - previous)
                     position += max(-step, min(step, target - position))
                 previous = now
                 sampled, stamp = time.monotonic(), self.get_clock().now().to_msg()
@@ -100,7 +103,7 @@ class GripperNode(Node):
                 else:
                     state = dict(position=round(position), enabled=1, alarm=0,
                                  position_reached=int(target is None or abs(position - target) < 1),
-                                 torque_reached=0, speed_percent=self.cfg['speed_percent'],
+                                 torque_reached=0, speed_percent=self.command_speed,
                                  torque_percent=self.cfg['torque_percent'])
                 if not 0 <= state['position'] <= 9000 or state['alarm']:
                     raise RuntimeError(f'Invalid position or device alarm: {state}')
@@ -129,14 +132,16 @@ class GripperNode(Node):
                     if request is not None:
                         if self.stop_event.is_set():
                             break
+                        speed = self.cfg['closing_speed_percent' if request > state['position'] else 'speed_percent']
                         if device:
-                            device.start_move(request, self.cfg['speed_percent'], self.cfg['torque_percent'],
+                            device.start_move(request, speed, self.cfg['torque_percent'],
                                               cancelled=self.stop_event.is_set,
                                               allow_retarget=self.cfg['allow_retarget'])
                         target, started, stable = request, time.monotonic(), 0
                         dispatched = time.monotonic()
                         with self.lock:
                             self.busy = True
+                            self.command_speed = speed
                             self.phase = 'moving'
                 self.stop_event.wait(1 / self.cfg['poll_rate'])
         except Exception as error:
@@ -150,7 +155,7 @@ class GripperNode(Node):
 
     def publish(self):
         with self.lock:
-            snapshot, phase, fault = self.snapshot, self.phase, self.fault
+            snapshot, phase, fault, speed = self.snapshot, self.phase, self.fault, self.command_speed
         stale = snapshot is not None and time.monotonic() - snapshot[1] > self.cfg['state_timeout']
         if snapshot and not stale:
             state, received, stamp = snapshot
@@ -169,7 +174,7 @@ class GripperNode(Node):
         diagnostic.message = fault or ('Stale feedback' if stale else phase)
         diagnostic.values = [KeyValue(key='enable_motion', value=str(self.cfg['enable_motion'])),
                              KeyValue(key='allow_retarget', value=str(self.cfg['allow_retarget'])),
-                             KeyValue(key='command_speed_percent', value=str(self.cfg['speed_percent'])),
+                             KeyValue(key='command_speed_percent', value=str(speed)),
                              KeyValue(key='command_torque_percent', value=str(self.cfg['torque_percent'])),
                              KeyValue(key='joint_mapping', value='approximate q=1-raw/9000 rad')]
         if snapshot:

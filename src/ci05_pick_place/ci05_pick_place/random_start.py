@@ -50,11 +50,13 @@ def plan_start(planner, q, opening, tcp_to_camera, intrinsics, workspace, rng):
     current_camera = tcp @ tcp_to_camera
     camera_to_tcp = np.linalg.inv(tcp_to_camera)
     # Leave the pickup area vertically before tilting the wrist.
-    up = np.array([q])
+    up = None
+    start = q
     if tcp[2, 3] < z + .13:
         clear = tcp[:3, 3].copy()
         clear[2] = z + .13
         up = planner.line(q, clear, tcp[:3, :3], z, opening)
+        start = up[0][-1]
 
     for _ in range(64):
         aim_xy = center + axes @ (rng.uniform(-.12, .12, 2) * size)
@@ -74,12 +76,12 @@ def plan_start(planner, q, opening, tcp_to_camera, intrinsics, workspace, rng):
             continue
         goal = camera @ camera_to_tcp
         try:
-            path = planner.ptp(up[-1], goal[:3, 3], goal[:3, :3], z, opening)
+            path = planner.ptp(start, goal[:3, 3], goal[:3, :3], z, opening)
         except ValueError:
             continue
-        endpoint = planner.frames(path[-1])[0]['gripper_tcp'] @ tcp_to_camera
+        endpoint = planner.frames(path[0][-1])[0]['gripper_tcp'] @ tcp_to_camera
         if view_coverage(endpoint, points, *intrinsics) >= .50:
-            return (up, path) if len(up) > 1 else (path,)
+            return (up, path) if up is not None else (path,)
     raise ValueError('No reachable starting pose with sufficient table coverage')
 
 

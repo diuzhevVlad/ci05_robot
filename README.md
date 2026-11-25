@@ -41,7 +41,7 @@ With empty jaws and clearance above the tool, run the test in another terminal:
 pixi run ros2 run ci05_moveit_config test_lift
 ```
 
-The test plans +10 mm along base Z from fresh measured joints, with fixed TCP orientation. It uses the saved table calibration and retimes the Pilz LIN waypoints to at most 10 mm/s TCP and 3 degrees/s per joint. Inspect the motion in RViz and confirm `Lift 10 mm?` to send it to the driver. The test prints the measured TCP displacement after settling.
+The test plans +10 mm along base Z from fresh measured joints, with fixed TCP orientation. It uses the saved table calibration and retimes the Pilz LIN waypoints with the shared task motion limits. Inspect the motion in RViz and confirm `Lift 10 mm?` to send it to the driver. The test prints the measured TCP displacement after settling.
 
 With the same live planning scene and empty jaws, `pixi run ros2 run ci05_moveit_config test_ptp` plans a 20 mm horizontal move along base Y toward the calibrated table center. The prompt shows the signed direction. Both tests use the same speed limits and report measured displacement.
 
@@ -87,11 +87,20 @@ ros2 launch ci05_moveit_config preview.launch.py live:=true
 ros2 run ci05_pick_place pick_place
 ```
 
-Pass `-y` to run the whole episode without prompts. In `src/ci05_pick_place/ci05_pick_place/node.py`, `JOINT_SPEED_DEG_S` limits planned joint speed (default 10 degrees/s) and `TCP_SPEED_MM_S` limits planned linear speed at the grasp center (default 150 mm/s). Both apply to every arm motion in the episode.
+Start with empty jaws and both the green cube and the paper target visible. Keep the scene fixed throughout the survey and demonstration. The node visits the cube, then the target, waits for close-range observations at each, and returns to the original joint pose. It plans and previews the complete arm route in RViz before starting the demonstration.
 
-`y` executes the displayed step. Enter or `n` ends the episode. Pilz plans the approach and transfer in joint space (PTP). Descent aligns to the refined cube pose and then moves straight down (LIN). Lift combines a vertical 60 mm LIN segment with a PTP return toward the starting pose in one interruptible trajectory. A fresh target detection after clearance requests a smooth stop. Lower and retract use LIN. The gripper opens, grasps and releases through its own driver.
+The arm approaches and descends to grasp, lifts and carries the cube through the surveyed target view, lowers it for release 15 mm above the table, then retracts and returns to the starting joints. Pilz blends the interior waypoints; the two gripper commands run with the arm at rest. The carry plan includes the 40 mm cube. Contact is checked before lifting and while carrying. If the measured jaw width differs from the preplanning estimate, the node checks the planned motion at the measured width. Execution uses the surveyed poses throughout.
 
-The close-range cube observation supplies the local tabletop height for descent and lift. Lower and retract use the observed target height. Approach and transfer use the higher of the observed and taught heights. After grasp confirmation the planner includes a 40 mm cube attached at the measured offset from the TCP. After release it uses the predicted resting pose on the target. MoveIt checks for collisions, including sampled states of the Ruckig-timed quintic trajectory sent to the driver. Planned joint acceleration and jerk limits are 10 degrees/s² and 40 degrees/s³. The planned release clearance is 15 mm. The operator checks unmodeled objects in the workspace.
+To save an episode from the project directory:
+
+```bash
+pixi run ros2 run ci05_pick_place pick_place -y --record recordings/episode_001
+pixi run ros2 bag info recordings/episode_001
+```
+
+`--record DIR` writes a ROS 2 MCAP bag from the first demonstration motion through the return to start. It contains D405 RGB, aligned depth, color camera calibration, joint feedback, gripper diagnostics and commands, and the three accepted joint trajectories on `/pick_place/trajectory`. Bag times use the node clock; image and joint-state headers retain their acquisition stamps. Choose a new directory for each episode. Interrupted recordings retain the `.partial` suffix. Omit `--record` for a rehearsal and omit `-y` for CLI confirmations.
+
+The base timing profile limits joint speed to 18 degrees/s, acceleration to 25 degrees/s², jerk to 120 degrees/s³, and TCP speed to 180 mm/s. Pick, carry, and return use half the nominal Pilz duration for base retiming, then play the validated path at 2×. Their resulting bounds are 36 degrees/s, 100 degrees/s², 960 degrees/s³, and 360 mm/s at the TCP. Survey motions, cube reset, random start and the live motion tests use 1.5× playback of their base trajectories. MoveIt checks the retimed path against the scene. The operator checks unmodeled objects in the workspace.
 
 ## Reset the cube between episodes
 
