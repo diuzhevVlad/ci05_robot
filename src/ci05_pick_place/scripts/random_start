@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+from ci05_pick_place.random_start import main
+
+if __name__ == '__main__':
+    main()

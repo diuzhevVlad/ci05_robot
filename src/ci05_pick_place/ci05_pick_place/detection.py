@@ -1,0 +1,225 @@
+"""Tabletop objects in base_link: centre (metres) and edge yaw (radians)."""
+import cv2
+import numpy as np
+
+CUBE = 0.040
+TARGET = 0.090
+
+
+def rays(pixels, k, distortion):
+    xy = cv2.undistortPoints(np.asarray(pixels, np.float64).reshape(-1, 1, 2),
+                             k, distortion).reshape(-1, 2)
+    return np.column_stack((xy, np.ones(len(xy))))
+
+
+def unique(candidates):
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def nearby_table_height(bounds, depth_mm, k, distortion, rotation, translation):
+    # Sample the textured tabletop around the object. A blank sheet or glossy
+    # cube face can give coherent depth errors across a whole patch.
+    x, y, w, h = bounds
+    margin = max(5, min(w, h) // 3)
+    rows, cols = depth_mm.shape
+    yy, xx = np.mgrid[max(0, y-margin):min(rows, y+h+margin):2,
+                      max(0, x-margin):min(cols, x+w+margin):2]
+    ring = (xx < x-2) | (xx >= x+w+2) | (yy < y-2) | (yy >= y+h+2)
+    yy, xx = yy[ring], xx[ring]
+    valid = depth_mm[yy, xx] > 0
+    yy, xx = yy[valid], xx[valid]
+    if len(xx) < 30:
+        return None
+    depths = depth_mm[yy, xx] * .001
+    heights = (rays(np.column_stack((xx, yy)), k, distortion) @ rotation[2]) * depths + translation[2]
+    table_z = np.median(heights)
+    if np.median(np.abs(heights - table_z)) > .010:
+        return None
+    return table_z
+
+
+def square_on_table(corners, depth_mm, k, distortion, rotation, translation, side, height):
+    table_z = nearby_table_height(cv2.boundingRect(corners.astype(np.int32)), depth_mm,
+                                  k, distortion, rotation, translation)
+    if table_z is None:
+        return None
+    directions = rays(corners, k, distortion) @ rotation.T
+    if np.any(np.abs(directions[:, 2]) < .1):
+        return None
+    distance = (table_z + height - translation[2]) / directions[:, 2]
+    vertices = translation + directions * distance[:, None]
+    edges = np.roll(vertices, -1, axis=0) - vertices
+    if np.all(distance > 0) and np.all(np.abs(np.linalg.norm(edges, axis=1) - side) < min(side * .20, .010)):
+        center = vertices.mean(axis=0)
+        center[2] -= height / 2
+        return center, np.arctan2(edges[0, 1], edges[0, 0])
+    return None
+
+
+def approach_center(bgr, depth_mm, k, distortion, rotation, translation):
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(hsv, (35, 60, 80), (90, 255, 255))
+    green = cv2.morphologyEx(green, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(green)
+    if count == 1:
+        return None
+    largest = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+    y, x = np.nonzero((labels == largest) & (depth_mm > 0))
+    if not len(x):
+        return None
+    points = rays(np.c_[x, y], k, distortion) * (depth_mm[y, x, None] * .001)
+    return np.median(points @ rotation.T + translation, axis=0) - [0, 0, CUBE / 2]
+
+
+def find_cube(bgr, depth_mm, k, distortion, rotation, translation):
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    # Saturated green excludes the gray jaws and pale reflections on the paper.
+    green = cv2.inRange(hsv, (35, 110, 35), (90, 255, 255))
+    contours, _ = cv2.findContours(green, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cubes = []
+    for contour in contours:
+        if cv2.contourArea(contour) < 60:
+            continue
+        x, y, w, h = bounds = cv2.boundingRect(contour)
+        table = nearby_table_height(bounds, depth_mm, k, distortion, rotation, translation)
+        if table is None:
+            continue
+        mask = np.zeros((h, w), np.uint8)
+        cv2.drawContours(mask, [contour - (x, y)], 0, 255, cv2.FILLED)
+        mask &= green[y:y+h, x:x+w]
+        value = hsv[y:y+h, x:x+w, 2]
+        cutoff, _ = cv2.threshold(value[mask != 0], 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        # The lit top is usually brighter than the visible side. A uniformly
+        # lit face can also be fitted directly from the whole green region.
+        best = None
+        best_error = CUBE * .20
+        for face in (mask & np.uint8(value > cutoff) * 255, mask):
+            parts, _ = cv2.findContours(face, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if not parts:
+                continue
+            outline = max(parts, key=cv2.contourArea)
+            directions = rays(outline + (x, y), k, distortion) @ rotation.T
+            if np.any(directions[:, 2] >= -.1) or translation[2] <= table + CUBE:
+                continue
+            top = translation + directions * ((table + CUBE - translation[2]) / directions[:, 2, None])
+            center, size, angle = cv2.minAreaRect(top[:, :2].astype(np.float32))
+            error = max(abs(np.asarray(size) - CUBE))
+            if error >= best_error:
+                continue
+            component = np.zeros_like(mask)
+            cv2.drawContours(component, [outline], 0, 255, cv2.FILLED)
+            iy, ix = np.nonzero((component & face) & (depth_mm[y:y+h, x:x+w] > 0))
+            if len(ix) < 20:
+                continue
+            z = (rays(np.c_[ix+x, iy+y], k, distortion) @ rotation[2]
+                 * depth_mm[iy+y, ix+x] * .001 + translation[2])
+            if abs(np.median(z) - (table + CUBE)) <= .024:
+                best = np.r_[center, table + CUBE / 2], np.deg2rad(angle)
+                best_error = error
+        if best is not None:
+            cubes.append(best)
+    return unique(cubes)
+
+
+def cutout_target(gray, depth, k, distortion, rotation, translation):
+    # An overexposed border may be open in the threshold image. Use the
+    # 106 mm cutout outline, then verify the printed band on all four sides.
+    side = .106
+    bright = cv2.inRange(gray, int(gray.max() * .70), 255)
+    bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    contours, _ = cv2.findContours(bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    candidates = []
+    for contour in contours:
+        if cv2.contourArea(contour) < 150:
+            continue
+        corners = cv2.approxPolyDP(contour, .03 * cv2.arcLength(contour, True), True)
+        if len(corners) != 4 or not cv2.isContourConvex(corners):
+            continue
+        pixels = corners.reshape(4, 2).astype(np.float32)
+        lines = []
+        for start, end in zip(pixels, np.roll(pixels, -1, axis=0)):
+            delta = end - start
+            relative = contour.reshape(-1, 2) - start
+            u = (relative @ delta) / (delta @ delta)
+            points = contour[(u > .2) & (u < .8) & (np.linalg.norm(relative - u[:, None]*delta, axis=1) < 4)]
+            if len(points) < 4:
+                break
+            vx, vy, x, y = cv2.fitLine(points, cv2.DIST_L2, 0, .01, .01).ravel()
+            lines.append([-vy, vx, vy*x - vx*y])
+        if len(lines) != 4:
+            continue
+        vertices = np.cross(np.roll(lines, 1, axis=0), lines)
+        if np.any(abs(vertices[:, 2]) < .2):
+            continue
+        pixels = (vertices[:, :2] / vertices[:, 2, None]).astype(np.float32)
+        warp = cv2.getPerspectiveTransform(pixels, np.float32([[0, 0], [105, 0], [105, 105], [0, 105]]))
+        patch = cv2.warpPerspective(gray, warp, (106, 106))
+        for edge in (patch, patch[::-1], patch.T, patch.T[::-1]):
+            profile = edge[:18, 22:84].mean(axis=1)
+            if profile[3:10].min() + 6 > min(profile[:3].max(), profile[12:].mean()):
+                break
+        else:
+            directions = rays(pixels, k, distortion) @ rotation.T
+            if np.any(directions[:, 2] >= -.1):
+                continue
+            unit = directions / directions[:, 2, None]
+            edges = np.linalg.norm(np.roll(unit, -1, axis=0) - unit, axis=1)
+            height = side / edges.mean()
+            if np.max(np.abs(edges * height - side)) > .010:
+                continue
+            x, y, w, h = cv2.boundingRect(corners)
+            margin = max(5, min(w, h) // 3)
+            yy, xx = np.mgrid[max(0, y-margin):min(depth.shape[0], y+h+margin):2,
+                              max(0, x-margin):min(depth.shape[1], x+w+margin):2]
+            z = translation[2] + (rays(np.c_[xx.ravel(), yy.ravel()], k, distortion) @ rotation[2]
+                                  * depth[yy, xx].ravel() * .001)
+            near = z[(depth[yy, xx].ravel() > 0) & (abs(z - (translation[2] - height)) < .08)]
+            if len(near) < 30:
+                continue
+            vertices = translation + unit * (np.median(near) - translation[2])
+            edge = vertices[1] - vertices[0]
+            candidates.append((vertices.mean(axis=0), np.arctan2(edge[1], edge[0])))
+    return unique(candidates)
+
+
+def find_target(bgr, depth_mm, k, distortion, rotation, translation):
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    dark = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                 cv2.THRESH_BINARY_INV, 31, 10)
+    contours, hierarchy = cv2.findContours(dark, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+    targets = {}
+    for i, inner in enumerate(contours):
+        parent = hierarchy[0, i, 3]
+        area = cv2.contourArea(inner)
+        if parent < 0 or area < 100 or not .76 < area / max(1, cv2.contourArea(contours[parent])) < .97:
+            continue
+        corners = cv2.approxPolyDP(inner, .02 * cv2.arcLength(inner, True), True)
+        if len(corners) != 4 or not cv2.isContourConvex(corners):
+            continue
+        candidate = square_on_table(corners, depth_mm, k, distortion, rotation, translation, TARGET, 0.)
+        if candidate is not None:
+            targets[i] = candidate
+    # Adaptive thresholding can trace multiple nested edges of the same frame.
+    # Keep its innermost valid square; separate frames remain ambiguous.
+    inner_targets = targets.copy()
+    for i in targets:
+        parent = hierarchy[0, i, 3]
+        while parent >= 0:
+            inner_targets.pop(parent, None)
+            parent = hierarchy[0, parent, 3]
+    if inner_targets:
+        return unique(list(inner_targets.values()))
+    return cutout_target(gray, depth_mm, k, distortion, rotation, translation)
+
+
+def stable_pose(samples):
+    positions, angles = zip(*samples)
+    center = np.median(positions, axis=0)
+    if np.linalg.norm(positions[-1] - center) > .006 or np.median(
+            np.linalg.norm(np.asarray(positions) - center, axis=1)) > .004:
+        return None
+    # All four edge directions describe the same square.
+    direction = np.mean(np.exp(4j * np.asarray(angles)))
+    if abs(direction) < .8:
+        return None
+    return center, np.angle(direction) / 4

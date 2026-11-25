@@ -60,7 +60,7 @@ def setup(context):
             launch_arguments={'camera_namespace': 'camera', 'camera_name': 'd405',
                               'device_type': 'D405', 'depth_module.depth_profile': '640x480x30',
                               'depth_module.color_profile': '640x480x30',
-                              'enable_sync': 'true', 'pointcloud.enable': 'true',
+                              'align_depth.enable': 'true', 'enable_sync': 'true', 'pointcloud.enable': 'true',
                               'pointcloud.stream_filter': '2'}.items()))
     if value('rviz') == 'true':
         share = Path(get_package_share_directory('ci05_manipulator'))

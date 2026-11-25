@@ -10,7 +10,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 
 def launch_setup(context):
-    # Профиль измерений имеет приоритет над пустыми CLI-аргументами.
+    # Empty CLI arguments preserve the measurement profile.
     overrides = {
         name: ParameterValue(LaunchConfiguration(name), value_type=bool)
         for name in ("enable_motion", "use_mock_hardware")

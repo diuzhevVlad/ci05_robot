@@ -207,7 +207,7 @@ int main() {
   validate({a, b});
   near(sample({a, b}, 2).position[0], .5);
   near(sample({a, b}, 2).velocity[0], .25);
-  // Даже при пропусках тактов 4-секундная траектория заканчивается на elapsed=4, не 8.
+  // With missed ticks, a four-second trajectory still ends at elapsed=4.
   for (double t : {0., .033, .066, .163, 1., 2., 3.97, 4., 4.09}) {
     auto value = sample({a, b}, t);
     near(value.position[0], std::min(t / 4., 1.));
@@ -226,7 +226,7 @@ int main() {
       near(sample({a, b}, 4).acceleration[0], 0);
     }
   }
-  // Ненулевые производные и неединичный период: проверка масштабирования h и h².
+  // Nonzero derivatives and a nonunit period exercise scaling by h and h squared.
   a.velocity.fill(.3);
   b.velocity.fill(-.2);
   a.acceleration.fill(.4);

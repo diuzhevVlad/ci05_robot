@@ -175,12 +175,19 @@ bool iimtRos2Driver::start() {
     read_state();
   else
     reader_ = std::thread(&iimtRos2Driver::read_loop, this);
-  action_ = rclcpp_action::create_server<Action>(
-      this, "iimt_group_controller/follow_joint_trajectory",
-      std::bind(&iimtRos2Driver::goal_requested, this, std::placeholders::_1,
-                std::placeholders::_2),
-      std::bind(&iimtRos2Driver::cancel_requested, this, std::placeholders::_1),
-      std::bind(&iimtRos2Driver::goal_accepted, this, std::placeholders::_1));
+  auto trajectory_server = [this](const char *name, bool smooth_cancel) {
+    return rclcpp_action::create_server<Action>(
+        this, name,
+        std::bind(&iimtRos2Driver::goal_requested, this, std::placeholders::_1, std::placeholders::_2),
+        std::bind(&iimtRos2Driver::cancel_requested, this, std::placeholders::_1),
+        [this, smooth_cancel](const std::shared_ptr<GoalHandle> &goal) {
+          smooth_cancel_ = smooth_cancel;
+          brake_start_ = -1;
+          goal_accepted(goal);
+        });
+  };
+  action_ = trajectory_server("iimt_group_controller/follow_joint_trajectory", false);
+  interruptible_action_ = trajectory_server("iimt_group_controller/interruptible_trajectory", true);
   last_tick_ = timer_epoch_ = diagnostic_time_ = Clock::now();
   timer_ = create_wall_timer(std::chrono::duration<double>(period_),
                              std::bind(&iimtRos2Driver::tick, this));
@@ -370,6 +377,8 @@ void iimtRos2Driver::goal_accepted(const std::shared_ptr<GoalHandle> goal) {
     first_command_stamp_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     publish_trajectory_timing();
     have_send_ = false;
+    final_servo_returned_ = Time{};
+    settled_samples_ = 0;
     if (advance_s_ > 0)
       RCLCPP_WARN(get_logger(),
                   "Motion starts %.3f ms BEFORE nominal trajectory t=0; "
@@ -449,25 +458,26 @@ std::string iimtRos2Driver::execution_context() const {
   desired.fill(NAN);
   if (reference_available) {
     const double measured_elapsed = seconds(state_time_, start_time_);
-    desired = trajectory::sample(points_, measured_elapsed).position;
+    desired = reference_at(measured_elapsed).position;
     out << " reference=nominal_at_feedback_receipt_time"
         << " nominal_start_stamp_ns=" << goal_stamp_.nanoseconds()
         << " measured_elapsed_s=" << measured_elapsed
         << " execution_elapsed_s=" << seconds(Clock::now(), start_time_)
-        << " duration_s=" << points_.back().time << " goal_margin_s=" << goal_margin_
-        << " deadline_elapsed_s=" << points_.back().time + goal_margin_
+        << " duration_s=" << end_time() << " goal_margin_s=" << goal_margin_
+        << " deadline_elapsed_s=" << end_time() + goal_margin_
         << " trajectory_advance_ms=" << advance_s_ * 1000.;
   } else {
     out << " reference=unavailable";
   }
   out << "; snapshot (error=desired-actual, angles=rad; receipt time is NOT robot acquisition "
          "time)=[";
+  const auto endpoint = reference_available ? reference_at(end_time()).position : Joints{};
   for (size_t i = 0; i < names_.size(); ++i) {
     out << (i ? "; " : "") << joint_context(i, desired[i]);
     if (reference_available)
       out << " path_tolerance_rad=" << path_bounds_[i]
-          << " goal_desired_rad=" << points_.back().position[i]
-          << " goal_error_rad=" << points_.back().position[i] - actual_[i]
+          << " goal_desired_rad=" << endpoint[i]
+          << " goal_error_rad=" << endpoint[i] - actual_[i]
           << " goal_tolerance_rad=" << goal_bounds_[i];
     if (have_send_)
       out << " last_sent_rad=" << last_command_[i];
@@ -476,16 +486,42 @@ std::string iimtRos2Driver::execution_context() const {
   return out.str();
 }
 
+void iimtRos2Driver::log_stop_sample(Time stop_returned, const std::string &status) {
+  ProgramState program{};
+  const bool ok = API_GetProgramState(control_handle_, &program);
+  RCLCPP_INFO(get_logger(), "Stop observation elapsed_s=%.3f RobotStatus=%s ProgramState=%.*s",
+              seconds(Clock::now(), stop_returned), status.c_str(),
+              static_cast<int>(sizeof(program.description)), ok ? program.description : "unavailable");
+}
+
 bool iimtRos2Driver::stop_motion() {
   if (!motion_sent_)
     return true;
-  bool stopped = mock_ || API_Stop(control_handle_);
-  bool cleared = mock_ || API_ClearUnfinishedTrajectory(control_handle_);
+  const auto start = Clock::now();
+  const bool stopped = mock_ || API_Stop(control_handle_);
+  const auto stop_end = Clock::now();
+  const bool cleared = mock_ || API_ClearUnfinishedTrajectory(control_handle_);
+  const auto clear_end = Clock::now();
   if (!stopped || !cleared) {
     fault_ = std::string("SDK Stop/Clear failed; Stop=") + (stopped ? "true" : "false") +
              " Clear=" + (cleared ? "true" : "false") +
              "; physical stop is NOT confirmed; joint_cause=not_reported_by_sdk";
+    fault_ += "; stop_ms=" + std::to_string(seconds(stop_end, start) * 1000.) +
+              " clear_ms=" + std::to_string(seconds(clear_end, stop_end) * 1000.);
+    // Latch and log before issuing any further blocking SDK queries.
     RCLCPP_ERROR(get_logger(), "%s %s", identity().c_str(), fault_.c_str());
+    RobotStatus status{};
+    int error_code{};
+    const std::string state = API_GetRobotStatus(control_handle_, status) ? std::to_string(status) : "unavailable";
+    fault_ += "; post_clear_status=" + state;
+    fault_ += " post_clear_error_code=" +
+              (API_GetRobotErrorCode(control_handle_, error_code) ? std::to_string(error_code)
+                                                                   : "unavailable");
+    if (!stopped) {
+      failed_stop_time_ = stop_end;
+      log_stop_sample(failed_stop_time_, state);
+      next_stop_sample_ = Clock::now() + std::chrono::milliseconds(250);
+    }
     return false;
   }
   motion_sent_ = false;
@@ -699,7 +735,7 @@ bool iimtRos2Driver::send_command(const Point &point, Time current) {
     return false;
   }
   const auto begin = Clock::now();
-  // Даже неуспешный SDK-вызов мог частично передать команду: нужен Stop.
+  // An unsuccessful SDK call may have transmitted a command. Issue Stop.
   motion_sent_ = true;
   const auto command_stamp = now();
   const bool ok = mock_ || API_Servoj(servo_handle_, &servo_);
@@ -728,8 +764,27 @@ bool iimtRos2Driver::send_command(const Point &point, Time current) {
   return true;
 }
 
+double iimtRos2Driver::end_time() const {
+  return brake_start_ < 0 ? points_.back().time : brake_start_ + brake_duration_;
+}
+
+// Slow the trajectory clock along the already planned path until its rate reaches zero.
+iimtRos2Driver::Point iimtRos2Driver::reference_at(double elapsed) const {
+  if (brake_start_ < 0 || elapsed <= brake_start_)
+    return trajectory::sample(points_, elapsed);
+  const double t = std::min(elapsed - brake_start_, brake_duration_);
+  const double rate = 1. - t / brake_duration_;
+  auto point = trajectory::sample(points_, brake_start_ + t * (1. + rate) / 2.);
+  for (size_t i = 0; i < 6; ++i) {
+    point.acceleration[i] = rate > 0 ? point.acceleration[i] * rate * rate -
+                                       point.velocity[i] / brake_duration_ : 0.;
+    point.velocity[i] *= rate;
+  }
+  return point;
+}
+
 void iimtRos2Driver::execute(Time current, bool new_state) {
-  if (active_->is_canceling()) {
+  if (active_->is_canceling() && (!smooth_cancel_ || !have_send_)) {
     finish(Action::Result::SUCCESSFUL, "Canceled", true);
     return;
   }
@@ -756,9 +811,12 @@ void iimtRos2Driver::execute(Time current, bool new_state) {
     return;
   }
   const double dispatch_elapsed = trajectory::command_time(elapsed, advance_s_);
+  if (active_->is_canceling() && brake_start_ < 0 && dispatch_elapsed >= 0 &&
+      dispatch_elapsed + brake_duration_ / 2. < points_.back().time)
+    brake_start_ = dispatch_elapsed;
   if (dispatch_elapsed < 0)
     return;
-  if (elapsed > points_.back().time + goal_margin_) {
+  if (elapsed > end_time() + goal_margin_) {
     // A fresh measurement taken before the deadline may have arrived in this late tick.
     // Evaluate it before rejecting, but never send another command after the deadline.
     if (evaluate_state(new_state))
@@ -768,11 +826,17 @@ void iimtRos2Driver::execute(Time current, bool new_state) {
   }
   if (!have_send_)
     warn_timing("Trajectory start", dispatch_elapsed, start_overruns_);
-  // Абсолютное время, а не счётчик отправленных точек: пропуск не растягивает путь.
+  // Use elapsed time so missed dispatches do not stretch the trajectory.
   // Explicit future starts retain their requested clock; late samples use normal limits.
-  const auto desired = trajectory::sample(points_, dispatch_elapsed);
-  if (!send_command(desired, current))
-    return;
+  // Once the final setpoint is dispatched, consume feedback without queueing
+  // more ServoJ calls while the joints settle.
+  if (final_servo_returned_ == Time{}) {
+    const auto desired = reference_at(dispatch_elapsed);
+    if (!send_command(desired, current))
+      return;
+    if (dispatch_elapsed >= end_time())
+      final_servo_returned_ = Clock::now();
+  }
   if (mock_)
     new_state = read_state();
   warn_timing("Command dispatch cycle", seconds(Clock::now(), current), cycle_overruns_);
@@ -783,10 +847,11 @@ bool iimtRos2Driver::evaluate_state(bool new_state) {
   if (!new_state)
     return false;
   const double measured_elapsed = seconds(state_time_, start_time_);
-  const auto reference = trajectory::sample(points_, measured_elapsed);
+  const auto reference = reference_at(measured_elapsed);
   // Pre-roll is checked against q[0], but omitted from the nonnegative CSV time axis.
   if (measured_elapsed >= 0)
     publish_feedback(reference, measured_elapsed);
+  const auto endpoint = reference_at(end_time()).position;
   bool arrived = true;
   for (size_t i = 0; i < 6; ++i) {
     if (std::abs(reference.position[i] - actual_[i]) > path_bounds_[i]) {
@@ -795,18 +860,32 @@ bool iimtRos2Driver::evaluate_state(bool new_state) {
                  joint_context(i, reference.position[i], path_bounds_[i]));
       return true;
     }
-    arrived = arrived && std::abs(points_.back().position[i] - actual_[i]) <= goal_bounds_[i];
+    arrived = arrived && std::abs(endpoint[i] - actual_[i]) <= goal_bounds_[i];
   }
-  // Геометрическое совпадение до конца назначенного времени не означает успех.
-  if (measured_elapsed > points_.back().time + goal_margin_)
+  // Matching the endpoint before the nominal end time does not complete the goal.
+  if (measured_elapsed > end_time() + goal_margin_)
     finish(Action::Result::GOAL_TOLERANCE_VIOLATED,
            "Endpoint measurement arrived after goal deadline");
-  else if (measured_elapsed >= points_.back().time && arrived)
-    finish(Action::Result::SUCCESSFUL, "Reached measured endpoint after nominal duration");
+  else {
+    constexpr double settled_speed = .005; // rad/s, from successive joint measurements
+    const bool slow = std::all_of(velocity_.begin(), velocity_.end(),
+                                  [](double v) { return std::abs(v) <= settled_speed; });
+    if (measured_elapsed < end_time() || !arrived || !slow || final_servo_returned_ == Time{} ||
+        seconds(state_time_, final_servo_returned_) - state_read_duration_ < period_) {
+      settled_samples_ = 0;
+    } else {
+      if (settled_samples_++ == 0)
+        settled_since_ = state_time_;
+      if (settled_samples_ >= 3 && seconds(state_time_, settled_since_) >= .1) {
+        motion_sent_ = false; // No Stop/Clear after a measured, settled endpoint.
+        finish(Action::Result::SUCCESSFUL, "Measured endpoint settled", active_->is_canceling());
+      }
+    }
+  }
   return !active_;
 }
 
-// Плановое время — мягкий бюджет. Свежесть состояния, пределы и endpoint остаются строгими.
+// Schedule timing is soft. Freshness, limits and measured endpoint checks are strict.
 void iimtRos2Driver::warn_timing(const char *stage, double duration, uint64_t &counter) {
   if (duration <= period_ + max_lateness_)
     return;
@@ -826,7 +905,7 @@ void iimtRos2Driver::tick() {
   const auto current = Clock::now();
   const double interval = seconds(current, last_tick_);
   last_tick_ = current;
-  // Абсолютные слоты сохраняют дробный остаток: 60 мс при 30 Гц не теряются при округлении.
+  // Absolute slots preserve the fractional remainder, e.g. 60 ms at 30 Hz.
   const auto slot = static_cast<uint64_t>(seconds(current, timer_epoch_) / period_);
   if (slot > last_timer_slot_ + 1)
     missed_slots_ += slot - last_timer_slot_ - 1;
@@ -839,6 +918,16 @@ void iimtRos2Driver::tick() {
       execute(Clock::now(), new_state);
     else if (fault_.empty() && mock_)
       read_state();
+  }
+  if (failed_stop_time_ != Time{} && current >= next_stop_sample_) {
+    if (seconds(current, failed_stop_time_) <= 5.) {
+      RobotStatus status{};
+      const bool ok = API_GetRobotStatus(control_handle_, status);
+      log_stop_sample(failed_stop_time_, ok ? std::to_string(status) : "unavailable");
+      next_stop_sample_ = Clock::now() + std::chrono::milliseconds(250);
+    } else {
+      failed_stop_time_ = Time{};
+    }
   }
   publish_diagnostics(Clock::now());
 }

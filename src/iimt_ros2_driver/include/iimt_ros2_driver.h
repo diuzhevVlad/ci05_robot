@@ -41,6 +41,7 @@ private:
   bool connect();
   void disconnect();
   bool stop_motion();
+  void log_stop_sample(Time stop_returned, const std::string &status);
   bool read_state();
   void read_loop() noexcept;
   void stop_reader();
@@ -51,6 +52,8 @@ private:
   void tick();
   void execute(Time now, bool new_state);
   bool evaluate_state(bool new_state);
+  Point reference_at(double elapsed) const;
+  double end_time() const;
   void publish_feedback(const Point &desired, double elapsed);
   void publish_diagnostics(Time now);
   void publish_trajectory_timing();
@@ -105,13 +108,19 @@ private:
   ServojParam servo_{};
   JTRHD state_handle_{}, control_handle_{}, servo_handle_{};
   bool state_login_{false}, control_login_{false}, servo_login_{false};
+  bool smooth_cancel_{false};
+  double brake_start_{-1};
+  static constexpr double brake_duration_ = .30;
+  Time final_servo_returned_{}, settled_since_{};
+  unsigned settled_samples_{0};
+  Time failed_stop_time_{}, next_stop_sample_{};
   Time state_time_{}, send_time_{}, start_time_{}, last_tick_{}, timer_epoch_{}, diagnostic_time_{},
       timing_warning_time_{};
   rclcpp::Time state_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time goal_stamp_{0, 0, RCL_ROS_TIME};
   std::vector<Point> points_;
   std::shared_ptr<GoalHandle> active_;
-  rclcpp_action::Server<Action>::SharedPtr action_;
+  rclcpp_action::Server<Action>::SharedPtr action_, interruptible_action_;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr states_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_,
       trajectory_timing_;

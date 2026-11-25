@@ -22,14 +22,14 @@ inline double command_time(double nominal_elapsed, double advance) {
   return nominal_elapsed + advance;
 }
 
-// Один узел исходной траектории; derivatives: 0=q, 1=q/dq, 2=q/dq/ddq.
+// Trajectory knot. Derivatives: 0=q, 1=q/dq, 2=q/dq/ddq.
 struct Point {
   double time{};
   Joints position{}, velocity{}, acceleration{};
   int derivatives{};
 };
 
-// Для каждой оси SDK сохраняем индекс соответствующего сустава во входном сообщении.
+// Map each SDK axis to its index in the received joint list.
 inline std::array<size_t, 6> joint_order(const std::vector<std::string> &expected,
                                          const std::vector<std::string> &received) {
   const auto format_names = [](const std::vector<std::string> &names) {
@@ -54,7 +54,7 @@ inline std::array<size_t, 6> joint_order(const std::vector<std::string> &expecte
   return order;
 }
 
-// q, dq и ddq переставляются вместе до проверок лимитов и начальной позиции.
+// Reorder positions and derivatives together before checking limits and start position.
 inline Point reorder(const Point &input, const std::array<size_t, 6> &order) {
   Point result = input;
   for (size_t axis = 0; axis < order.size(); ++axis) {
@@ -101,8 +101,8 @@ inline void validate(const std::vector<Point> &points) {
   }
 }
 
-// Ускорение конечной точки описывает входящий сегмент; после конца sample() удерживает
-// позицию с нулевыми производными. Ненулевую конечную скорость удержание не допускает.
+// Final acceleration describes the incoming segment. After the endpoint, sample() holds
+// position with zero derivatives, so the final velocity must be zero.
 inline void validate_endpoint(const Point &point, const Joints &max_acceleration) {
   for (size_t axis = 0; axis < 6; ++axis) {
     if (point.derivatives >= 1 &&
@@ -122,7 +122,7 @@ inline void validate_endpoint(const Point &point, const Joints &max_acceleration
   }
 }
 
-// Коэффициенты в нормализованном времени u=(t-t0)/h: линейная, кубическая или квинтика.
+// Polynomial coefficients in normalized time u=(t-t0)/h: linear, cubic or quintic.
 inline std::array<double, 6> coefficients(const Point &left, const Point &right, std::size_t axis) {
   const double h = right.time - left.time;
   const double delta = right.position[axis] - left.position[axis];
@@ -145,8 +145,8 @@ inline std::array<double, 6> coefficients(const Point &left, const Point &right,
   return c;
 }
 
-// Вычисляем задание по абсолютному elapsed, а не по числу ранее отправленных пакетов.
-// validate() вызывается при принятии цели, не на каждом такте.
+// Sample by elapsed time independently of the number of packets sent.
+// Validate on goal acceptance, outside the sampling loop.
 inline Point sample(const std::vector<Point> &points, double elapsed) {
   if (points.empty() || !std::isfinite(elapsed))
     throw std::invalid_argument(

@@ -6,7 +6,7 @@ int main(int argc, char **argv) {
   try {
     auto node = std::make_shared<iimt_ros2_driver::iimtRos2Driver>();
     if (node->start()) {
-      // Один executor для команд и action; чтение выполняет отдельный поток.
+      // One executor handles commands and actions. A separate thread reads feedback.
       rclcpp::executors::SingleThreadedExecutor executor;
       executor.add_node(node);
       executor.spin();

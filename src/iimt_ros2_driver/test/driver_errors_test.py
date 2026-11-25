@@ -50,11 +50,11 @@ class DriverErrorsTest(unittest.TestCase):
         return future.result()
 
     def run_case(
-        self, name, fixture, *, path_tolerance=3.0, target=0.1, start=0.0, cancel=False
+        self, name, fixture, *, path_tolerance=3.0, target=0.1, start=0.0, cancel=False, smooth=False
     ):
         namespace = f"/driver_error_test_{os.getpid()}_{name}"
         environment = os.environ.copy()
-        for key in ("STOP_FAIL", "CLEAR_FAIL", "SERVO_FAIL", "FOLLOW_COMMAND"):
+        for key in ("STOP_FAIL", "CLEAR_FAIL", "SERVO_FAIL", "FOLLOW_COMMAND", "OSCILLATE"):
             environment[f"IIMT_TEST_{key}"] = str(int(key in fixture))
         command = [EXECUTABLE, "--ros-args", "-r", f"__ns:={namespace}"]
         for key, value in {
@@ -77,8 +77,9 @@ class DriverErrorsTest(unittest.TestCase):
         subscription = node.create_subscription(
             JointState, "joint_states", samples.append, qos_profile_sensor_data
         )
+        endpoint = "interruptible_trajectory" if smooth else "follow_joint_trajectory"
         client = ActionClient(
-            node, FollowJointTrajectory, "iimt_group_controller/follow_joint_trajectory"
+            node, FollowJointTrajectory, "iimt_group_controller/" + endpoint
         )
         result = None
         with tempfile.TemporaryFile(mode="w+") as log:
@@ -111,6 +112,13 @@ class DriverErrorsTest(unittest.TestCase):
                         canceled = self.wait(handle.cancel_goal_async(), node)
                         self.assertEqual(len(canceled.goals_canceling), 1)
                     result = self.wait(handle.get_result_async(), node)
+                    if smooth and cancel:
+                        distances = [sample.position[0] for sample in samples]
+                        self.assertGreater(distances[-1], start + .01)
+                        self.assertLess(distances[-1], target - .01)
+                        self.assertEqual(distances[-1], distances[-3])
+                    if name == "stop":
+                        time.sleep(.8)  # Observe the fixture transitioning after the action has aborted.
             finally:
                 process.send_signal(signal.SIGINT)
                 try:
@@ -201,14 +209,21 @@ class DriverErrorsTest(unittest.TestCase):
         self.assert_joint_error(message)
         self.assert_snapshot(message)
 
-    def test_successful_primary_does_not_invent_failed_joint(self):
-        response, _ = self.run_case("stop", {"STOP_FAIL"}, target=0.0)
+    def test_failed_cancel_reports_stop_state(self):
+        response, log = self.run_case("stop", {"STOP_FAIL"}, target=0.0, cancel=True)
+        samples = re.findall(r"Stop observation elapsed_s=([\d.]+) RobotStatus=(\d+) ProgramState=(\w+) l_arm", log)
+        self.assertEqual(samples[0][1:], ("12", "PLAYING"))
+        self.assertTrue(any(float(t) >= .25 and (s, p) == ("4", "STOPPED") for t, s, p in samples))
         self.assertIsNotNone(response)
         self.assertEqual(response.status, 6)
         message = response.result.error_string
         for field in (
             "original_code=0",
             "Stop=false",
+            "stop_ms=",
+            "clear_ms=",
+            "post_clear_status=12",
+            "post_clear_error_code=unavailable",
             "joint_cause=not_reported_by_sdk",
         ):
             self.assertIn(field, message)
@@ -234,12 +249,35 @@ class DriverErrorsTest(unittest.TestCase):
         self.assert_snapshot(message)
 
     def test_healthy_following_sdk_succeeds(self):
-        response, _ = self.run_case("healthy", {"FOLLOW_COMMAND"})
+        response, output = self.run_case("healthy", {"FOLLOW_COMMAND", "STOP_FAIL", "CLEAR_FAIL"})
+        self.assertNotIn("fixture: stop", output)
+        self.assertNotIn("fixture: clear", output)
+        self.assertEqual(output.count("fixture: final setpoint"), 1, output)
         self.assertIsNotNone(response)
         self.assertEqual(response.status, 4)  # STATUS_SUCCEEDED
         self.assertEqual(response.result.error_code, 0)
         self.assertNotIn("stop_failure=", response.result.error_string)
         self.assertNotIn("physical stop is NOT confirmed", response.result.error_string)
+
+    def test_motion_inside_goal_tolerance_does_not_succeed(self):
+        response, log = self.run_case("oscillate", {"FOLLOW_COMMAND", "OSCILLATE"})
+        self.assertEqual(response.status, 6)
+        self.assertEqual(response.result.error_code, -5)
+        self.assertIn("fixture: stop", log)
+        self.assertIn("fixture: clear", log)
+
+    def test_smooth_cancel_settles_on_path_without_program_stop(self):
+        response, log = self.run_case("brake", {"FOLLOW_COMMAND", "STOP_FAIL", "CLEAR_FAIL"},
+                                      cancel=True, smooth=True)
+        self.assertEqual(response.status, 5)
+        self.assertEqual(response.result.error_code, 0)
+        self.assertNotIn("fixture: stop", log)
+        self.assertNotIn("fixture: clear", log)
+
+    def test_interruptible_goal_reaches_original_endpoint_without_cancel(self):
+        response, log = self.run_case("return", {"FOLLOW_COMMAND"}, smooth=True)
+        self.assertEqual(response.status, 4)
+        self.assertEqual(log.count("fixture: final setpoint"), 1)
 
     def test_healthy_cancel_retains_canceled_status(self):
         response, _ = self.run_case("cancel", {"FOLLOW_COMMAND"}, cancel=True)

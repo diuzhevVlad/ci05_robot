@@ -166,110 +166,21 @@ Visualization Manager:
       Value: true
       Visual Enabled: true
     - Class: rviz_default_plugins/TF
-      Enabled: true
+      Enabled: false
       Filter (blacklist): ""
       Filter (whitelist): ""
       Frame Timeout: 15
       Frames:
         All Enabled: false
-        base_link:
-          Value: true
-        d405_color_frame:
-          Value: true
-        d405_color_optical_frame:
-          Value: true
-        d405_depth_frame:
-          Value: true
-        d405_depth_optical_frame:
-          Value: true
-        d405_link:
-          Value: true
-        d405_preview_body:
-          Value: true
-        d405_preview_connector_frame:
-          Value: true
-        flange:
-          Value: true
-        gripper_base:
-          Value: true
-        gripper_left_1_link:
-          Value: true
-        gripper_left_2_link:
-          Value: true
-        gripper_left_in_link:
-          Value: true
-        gripper_left_pad_link:
-          Value: true
-        gripper_left_up_link:
-          Value: true
-        gripper_right_1_link:
-          Value: true
-        gripper_right_2_link:
-          Value: true
-        gripper_right_in_link:
-          Value: true
-        gripper_right_pad_link:
-          Value: true
-        gripper_right_up_link:
-          Value: true
-        gripper_tcp:
-          Value: true
-        link1:
-          Value: true
-        link2:
-          Value: true
-        link3:
-          Value: true
-        link4:
-          Value: true
-        link5:
-          Value: true
-        link6:
-          Value: true
       Marker Scale: 0.20000000298023224
       Name: Frames
       Show Arrows: true
       Show Axes: true
       Show Names: false
       Tree:
-        base_link:
-          link1:
-            link2:
-              link3:
-                link4:
-                  link5:
-                    link6:
-                      flange:
-                        d405_preview_connector_frame:
-                          d405_preview_body:
-                            d405_link:
-                              d405_color_frame:
-                                d405_color_optical_frame:
-                                  {}
-                              d405_depth_frame:
-                                d405_depth_optical_frame:
-                                  {}
-                        gripper_base:
-                          gripper_left_1_link:
-                            gripper_left_in_link:
-                              {}
-                            gripper_left_up_link:
-                              gripper_left_pad_link:
-                                {}
-                          gripper_left_2_link:
-                            {}
-                          gripper_right_1_link:
-                            gripper_right_in_link:
-                              {}
-                            gripper_right_up_link:
-                              gripper_right_pad_link:
-                                {}
-                          gripper_right_2_link:
-                            {}
-                          gripper_tcp:
-                            {}
+        {}
       Update Interval: 0
-      Value: true
+      Value: false
     - Class: rviz_default_plugins/Image
       Enabled: true
       Max Value: 1
@@ -334,6 +245,46 @@ Visualization Manager:
       Use Fixed Frame: true
       Use rainbow: true
       Value: true
+    - Alpha: 1
+      Axes Length: 0.03999999910593033
+      Axes Radius: 0.0020000000949949026
+      Class: rviz_default_plugins/Pose
+      Color: 255; 25; 0
+      Enabled: true
+      Head Length: 0.30000001192092896
+      Head Radius: 0.10000000149011612
+      Name: Cube pose
+      Shaft Length: 1
+      Shaft Radius: 0.05000000074505806
+      Shape: Axes
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /ci05_vision/cube
+      Value: true
+    - Alpha: 1
+      Axes Length: 0.03999999910593033
+      Axes Radius: 0.0020000000949949026
+      Class: rviz_default_plugins/Pose
+      Color: 255; 25; 0
+      Enabled: true
+      Head Length: 0.30000001192092896
+      Head Radius: 0.10000000149011612
+      Name: Target pose
+      Shaft Length: 1
+      Shaft Radius: 0.05000000074505806
+      Shape: Axes
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /ci05_vision/target
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 45; 45; 48
@@ -349,7 +300,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 1.2875776290893555
+      Distance: 1.7412278652191162
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -364,10 +315,10 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 0.18539747595787048
+      Pitch: 0.8003969192504883
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 5.249936580657959
+      Yaw: 1.7749372720718384
     Saved: ~
 Window Geometry:
   D405 Depth:
