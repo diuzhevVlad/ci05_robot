@@ -268,6 +268,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/linux-64/qt6-multimedia-6.11.3-pl5321hff42307_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/qt6-positioning-6.11.3-h4c98fd0_0.conda
       - conda: https://prefix.dev/conda-forge/linux-64/qt6-serialport-6.11.3-h5a06e86_0.conda
+      - conda: https://prefix.dev/conda-forge/linux-64/rapidjson-1.1.0.post20250205-hee9eb32_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/rav1e-0.8.1-hbab41bb_2.conda
       - conda: https://prefix.dev/conda-forge/linux-64/readline-8.3-hd6e31c0_1.conda
       - conda: https://prefix.dev/conda-forge/linux-64/rhash-1.4.6-hb03c661_2.conda
@@ -415,11 +416,11 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-ament-index-python-1.13.3-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-control-msgs-6.10.0-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-diagnostic-msgs-5.9.3-hb0f4dca_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-foxglove-bridge-3.6.0-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-joint-state-publisher-gui-2.4.3-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-launch-ros-0.29.9-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-moveit-kinematics-2.15.2-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-moveit-ros-move-group-2.15.2-hb0f4dca_30.conda
-      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-moveit-ros-visualization-2.15.2-hb0f4dca_31.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-pilz-industrial-motion-planner-2.15.2-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rcl-interfaces-2.4.5-hb0f4dca_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-rclcpp-32.0.3-hb0f4dca_30.conda
@@ -489,6 +490,7 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-fastcdr-2.3.6-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-fastdds-3.6.2-np2py314h0ed7e73_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-foonathan-memory-vendor-1.4.1-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-foxglove-bridge-3.6.0-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-generate-parameter-library-1.3.0-np2py314hc0fd5b4_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-generate-parameter-library-py-1.3.0-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-geometric-shapes-2.3.4-np2py314hda95488_30.conda
@@ -526,10 +528,6 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-move-group-2.15.2-np2py314hc0fd5b4_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-occupancy-map-monitor-2.15.2-np2py314habcfd04_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-planning-2.15.2-np2py314h84ad0a1_30.conda
-      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-planning-interface-2.15.2-np2py314habcfd04_30.conda
-      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-robot-interaction-2.15.2-np2py314h53a0733_30.conda
-      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-visualization-2.15.2-np2py314hccfdbc3_31.conda
-      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-warehouse-2.15.2-np2py314hc0fd5b4_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-nav-msgs-5.9.3-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-object-recognition-msgs-2.0.0-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-octomap-msgs-2.0.1-np2py314h53a0733_30.conda
@@ -623,6 +621,7 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosidl-typesupport-interface-5.2.1-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosidl-typesupport-introspection-c-5.2.1-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosidl-typesupport-introspection-cpp-5.2.1-np2py314h53a0733_30.conda
+      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosx-introspection-2.3.0-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rpyutils-0.7.2-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rqt-gui-1.10.6-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rqt-gui-py-1.10.6-np2py314h53a0733_30.conda
@@ -666,7 +665,6 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-urdfdom-headers-3.0.0-py314h02e3bbf_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-urdfdom-py-1.2.1-py314h02e3bbf_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-visualization-msgs-5.9.3-np2py314h53a0733_30.conda
-      - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-warehouse-ros-2.0.9-np2py314h7aa11b5_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-yaml-cpp-vendor-9.2.1-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-zenoh-cpp-vendor-0.10.6-np2py314hc614d3d_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-zstd-cmake-module-0.33.4-np2py314h53a0733_30.conda
@@ -5005,6 +5003,19 @@ packages:
     - qt6-serialport >=6.11.3,<6.12.0a0
   size: 118249
   timestamp: 1793413764877
+- conda: https://prefix.dev/conda-forge/linux-64/rapidjson-1.1.0.post20250205-hee9eb32_1.conda
+  sha256: e4fd25f90696fb3395ca133d69f03cc844355dbf39f732e39c36034ade2fe958
+  md5: 590a67651cd876f9546ca606ab164fec
+  depends:
+  - libstdcxx >=15
+  - libgcc >=15
+  - __glibc >=2.17,<3.0.a0
+  license: MIT
+  license_family: MIT
+  purls: []
+  run_exports: {}
+  size: 156253
+  timestamp: 1795512033184
 - conda: https://prefix.dev/conda-forge/linux-64/rav1e-0.8.1-hbab41bb_2.conda
   sha256: 7c85384af2d7b285d7cd57f941688899fe7bea5071b84be25692cefc411e778d
   md5: 2981d9cfda0072c06d612893bf416161
@@ -7061,6 +7072,15 @@ packages:
   run_exports: {}
   size: 2087
   timestamp: 1792758310335
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-foxglove-bridge-3.6.0-hb0f4dca_30.conda
+  sha256: c004544771b32fa5954bc6b40dac3215f5a70b1b6f4c730cb80b1c2dc9a6c3b6
+  md5: 18c0e0f6de57c78ff4ab32af94e33aae
+  depends:
+  - ros2-foxglove-bridge ==3.6.0
+  - ros2-distro-mutex 0.22.* lyrical_*
+  run_exports: {}
+  size: 2080
+  timestamp: 1792765184595
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-joint-state-publisher-gui-2.4.3-hb0f4dca_30.conda
   sha256: 32c4c749dc14cea59786c89e2856b0c298fd3d5bea18a1f37318febce6dccf5e
   md5: 1b9eadda7544cbebf7684b8c0975b427
@@ -7097,15 +7117,6 @@ packages:
   run_exports: {}
   size: 2122
   timestamp: 1792766870129
-- conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-moveit-ros-visualization-2.15.2-hb0f4dca_31.conda
-  sha256: 9ae6b102416239526d4776f65b62e28bb7a8695a56407b353308c3eddc0acdfd
-  md5: 3bd3a30a1d4d87842c1af033773869d1
-  depends:
-  - ros2-moveit-ros-visualization ==2.15.2
-  - ros2-distro-mutex 0.22.* lyrical_*
-  run_exports: {}
-  size: 2132
-  timestamp: 1793912727101
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros-lyrical-pilz-industrial-motion-planner-2.15.2-hb0f4dca_30.conda
   sha256: aa8709a9f6f2b710471ecc70ace191f031e4c650eec6ef6734e505f606ece9e7
   md5: f87971244feefa284b1cb7fe6e0fdbfa
@@ -8268,6 +8279,35 @@ packages:
   run_exports: {}
   size: 19927
   timestamp: 1792753364393
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-foxglove-bridge-3.6.0-np2py314h53a0733_30.conda
+  sha256: 367133c23fbcbcb9c2b4163a5a49a4982381ecc5b688da442a860cec116f182a
+  md5: 2c57a180f6ea4dd8d6a1b40706270f5b
+  depends:
+  - python
+  - ros2-ament-index-cpp
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-rcl-interfaces
+  - ros2-rclcpp
+  - ros2-rclcpp-components
+  - ros2-rcpputils
+  - ros2-rcutils
+  - ros2-resource-retriever
+  - ros2-ros-workspace
+  - ros2-rosgraph-msgs
+  - ros2-rosidl-typesupport-introspection-cpp
+  - ros2-rosx-introspection
+  - ros2-service-msgs
+  - ros2-std-msgs
+  - libstdcxx >=15
+  - libgcc >=15
+  - __glibc >=2.28,<3.0.a0
+  - python_abi 3.14.* *_cp314
+  - numpy >=1.25,<3
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  license: MIT
+  run_exports: {}
+  size: 15924927
+  timestamp: 1792765128880
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-generate-parameter-library-1.3.0-np2py314hc0fd5b4_30.conda
   sha256: 81065baf8aa24f68648a806679601ad793db98c4487936a66f11123acc0fb18c
   md5: b966fc19324acecaabd1380251df87ed
@@ -9150,123 +9190,6 @@ packages:
   run_exports: {}
   size: 1610103
   timestamp: 1792766050656
-- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-planning-interface-2.15.2-np2py314habcfd04_30.conda
-  sha256: 8cebee4576f7e9152903e621f1595be27bc97809bd6d4d2b26b8ce1a4573295c
-  md5: caf020a8a5c5a0d976a084c19660c95b
-  depends:
-  - python
-  - ros2-distro-mutex 0.22.* lyrical_*
-  - ros2-geometry-msgs
-  - ros2-moveit-common
-  - ros2-moveit-core
-  - ros2-moveit-msgs
-  - ros2-moveit-ros-move-group
-  - ros2-moveit-ros-planning
-  - ros2-moveit-ros-warehouse
-  - ros2-rclcpp
-  - ros2-rclcpp-action
-  - ros2-rclpy
-  - ros2-ros-workspace
-  - ros2-tf2
-  - ros2-tf2-eigen
-  - ros2-tf2-geometry-msgs
-  - ros2-tf2-ros
-  - libgcc >=15
-  - libstdcxx >=15
-  - __glibc >=2.28,<3.0.a0
-  - eigen-abi >=5.0.1.80,<5.0.1.81.0a0
-  - numpy >=1.25,<3
-  - ros2-distro-mutex >=0.22.0,<0.23.0a0
-  - python_abi 3.14.* *_cp314
-  license: BSD-3-Clause
-  run_exports: {}
-  size: 416130
-  timestamp: 1792766978980
-- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-robot-interaction-2.15.2-np2py314h53a0733_30.conda
-  sha256: 822e596953b09c708394f5b708ba00de6eec64a8250e39f765239ee00a6f972f
-  md5: 8100ae318ad41c57f91ca5e17e1536bb
-  depends:
-  - python
-  - ros2-distro-mutex 0.22.* lyrical_*
-  - ros2-interactive-markers
-  - ros2-moveit-common
-  - ros2-moveit-core
-  - ros2-moveit-ros-planning
-  - ros2-rclcpp
-  - ros2-ros-workspace
-  - ros2-tf2
-  - ros2-tf2-eigen
-  - ros2-tf2-geometry-msgs
-  - ros2-tf2-ros
-  - libstdcxx >=15
-  - libgcc >=15
-  - __glibc >=2.28,<3.0.a0
-  - numpy >=1.25,<3
-  - ros2-distro-mutex >=0.22.0,<0.23.0a0
-  - python_abi 3.14.* *_cp314
-  license: BSD-3-Clause
-  run_exports: {}
-  size: 291144
-  timestamp: 1792766452668
-- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-visualization-2.15.2-np2py314hccfdbc3_31.conda
-  sha256: 2d937a95d04627bf1978c16d5419486d363809aa87e49b5bca048bc704ce2c8c
-  md5: 298e01308bed7bf5a3b6e5887a02f0b9
-  depends:
-  - python
-  - ros2-distro-mutex 0.22.* lyrical_*
-  - ros2-geometric-shapes
-  - ros2-interactive-markers
-  - ros2-moveit-common
-  - ros2-moveit-ros-planning-interface
-  - ros2-moveit-ros-robot-interaction
-  - ros2-moveit-ros-warehouse
-  - ros2-object-recognition-msgs
-  - ros2-pluginlib
-  - ros2-rclcpp
-  - ros2-rclpy
-  - ros2-ros-workspace
-  - ros2-rviz2
-  - ros2-tf2-eigen
-  - __glibc >=2.28,<3.0.a0
-  - libstdcxx >=15
-  - libgcc >=15
-  - libopengl >=1.7.0,<2.0a0
-  - eigen-abi >=5.0.1.80,<5.0.1.81.0a0
-  - libgl >=1.7.0,<2.0a0
-  - ros2-distro-mutex >=0.22.0,<0.23.0a0
-  - python_abi 3.14.* *_cp314
-  - qt6-main >=6.11.2,<7.0a0
-  - numpy >=1.25,<3
-  license: BSD-3-Clause
-  run_exports: {}
-  size: 1043198
-  timestamp: 1793912727091
-- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-moveit-ros-warehouse-2.15.2-np2py314hc0fd5b4_30.conda
-  sha256: dfdbb92dc2c6af6735808043120541b76ae1237548deb0742890cb13a492a1c9
-  md5: f0457f5b5866016377c17e00ce7a13fa
-  depends:
-  - fmt
-  - python
-  - ros2-distro-mutex 0.22.* lyrical_*
-  - ros2-moveit-common
-  - ros2-moveit-core
-  - ros2-moveit-ros-planning
-  - ros2-rclcpp
-  - ros2-ros-workspace
-  - ros2-tf2-eigen
-  - ros2-tf2-ros
-  - ros2-warehouse-ros
-  - libstdcxx >=15
-  - libgcc >=15
-  - __glibc >=2.28,<3.0.a0
-  - python_abi 3.14.* *_cp314
-  - fmt >=12.1.0,<12.2.0a0
-  - numpy >=1.25,<3
-  - ros2-distro-mutex >=0.22.0,<0.23.0a0
-  license: BSD-3-Clause
-  run_exports: {}
-  size: 735681
-  timestamp: 1792766453735
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-nav-msgs-5.9.3-np2py314h53a0733_30.conda
   sha256: b31da7a009e78015e358e513e0b96f7a5a60625834def97e8436e98e33c11406
   md5: fc305e3bcc2f64e7b840d8a1368b2ff6
@@ -11432,6 +11355,27 @@ packages:
   run_exports: {}
   size: 48878
   timestamp: 1792755299341
+- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rosx-introspection-2.3.0-np2py314h53a0733_30.conda
+  sha256: 6af63f3f7ecebc5e41096298d2abdf847d7399858baa8b15708acb4a14be9f50
+  md5: 71b5a7378cd7b6ef2044980b0be5d5b8
+  depends:
+  - python
+  - rapidjson
+  - ros2-ament-index-cpp
+  - ros2-distro-mutex 0.22.* lyrical_*
+  - ros2-rclcpp
+  - ros2-ros-workspace
+  - ros2-rosbag2-cpp
+  - __glibc >=2.28,<3.0.a0
+  - libgcc >=15
+  - libstdcxx >=15
+  - numpy >=1.25,<3
+  - python_abi 3.14.* *_cp314
+  - ros2-distro-mutex >=0.22.0,<0.23.0a0
+  license: MIT
+  run_exports: {}
+  size: 251421
+  timestamp: 1792763842164
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-rpyutils-0.7.2-np2py314h53a0733_30.conda
   sha256: a41dc630f58fde82ca4606ff94ae1e8fb38dd0f34b0ae2c02cd8793105c9dbf5
   md5: 2138983501c9505a33c3ff180b79f839
@@ -12384,34 +12328,6 @@ packages:
   run_exports: {}
   size: 486607
   timestamp: 1792758695070
-- conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-warehouse-ros-2.0.9-np2py314h7aa11b5_30.conda
-  sha256: 2e8a4aedcbed08e43d077c7fd4aa8a8f65c83f3d7ae499707c4c1dbd144b11ff
-  md5: cca51e849d16bed9fa3576ddc91f6a66
-  depends:
-  - libboost-devel
-  - openssl
-  - python
-  - ros2-distro-mutex 0.22.* lyrical_*
-  - ros2-geometry-msgs
-  - ros2-pluginlib
-  - ros2-rclcpp
-  - ros2-ros-workspace
-  - ros2-std-msgs
-  - ros2-tf2
-  - ros2-tf2-geometry-msgs
-  - ros2-tf2-ros
-  - libstdcxx >=15
-  - libgcc >=15
-  - __glibc >=2.28,<3.0.a0
-  - numpy >=1.25,<3
-  - libboost >=1.90.0,<1.91.0a0
-  - ros2-distro-mutex >=0.22.0,<0.23.0a0
-  - openssl >=3.5.9,<4.0a0
-  - python_abi 3.14.* *_cp314
-  license: BSD-3-Clause
-  run_exports: {}
-  size: 182931
-  timestamp: 1792762427452
 - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-yaml-cpp-vendor-9.2.1-np2py314h53a0733_30.conda
   sha256: 188dd4f08c5323ee4719fd38f678b9c0848027a5a9ac127c234336a909ed7e67
   md5: 8b44ac6bc42c3ed9692d1c0036a4f7c7

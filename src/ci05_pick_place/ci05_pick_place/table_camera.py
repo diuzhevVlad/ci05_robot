@@ -13,6 +13,7 @@ from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 
+TABLE_SIZE = np.array([1.22, .62])  # metres along the long and short edges
 DEPTH = '/camera/d405/aligned_depth_to_color/image_raw'
 INFO = '/camera/d405/color/camera_info'
 

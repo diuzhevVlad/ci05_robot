@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan one motion from the preview joint state and display it in RViz."""
+"""Plan one motion from the preview joint state and display it in Foxglove."""
 import argparse
 
 import rclpy

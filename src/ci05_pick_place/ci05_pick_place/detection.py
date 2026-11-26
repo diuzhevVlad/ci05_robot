@@ -57,11 +57,16 @@ def square_on_table(corners, depth_mm, k, distortion, rotation, translation, sid
     return None
 
 
+def red_mask(hsv):
+    # OpenCV hue wraps at 180, so red occupies both ends of the scale.
+    return cv2.inRange(hsv, (0, 95, 45), (12, 255, 255)) | cv2.inRange(hsv, (168, 95, 45), (179, 255, 255))
+
+
 def approach_center(bgr, depth_mm, k, distortion, rotation, translation):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    green = cv2.inRange(hsv, (35, 60, 80), (90, 255, 255))
-    green = cv2.morphologyEx(green, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(green)
+    red = red_mask(hsv)
+    red = cv2.morphologyEx(red, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(red)
     if count == 1:
         return None
     largest = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
@@ -74,9 +79,8 @@ def approach_center(bgr, depth_mm, k, distortion, rotation, translation):
 
 def find_cube(bgr, depth_mm, k, distortion, rotation, translation):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    # Saturated green excludes the gray jaws and pale reflections on the paper.
-    green = cv2.inRange(hsv, (35, 110, 35), (90, 255, 255))
-    contours, _ = cv2.findContours(green, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    red = red_mask(hsv)
+    contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cubes = []
     for contour in contours:
         if cv2.contourArea(contour) < 60:
@@ -87,11 +91,11 @@ def find_cube(bgr, depth_mm, k, distortion, rotation, translation):
             continue
         mask = np.zeros((h, w), np.uint8)
         cv2.drawContours(mask, [contour - (x, y)], 0, 255, cv2.FILLED)
-        mask &= green[y:y+h, x:x+w]
+        mask &= red[y:y+h, x:x+w]
         value = hsv[y:y+h, x:x+w, 2]
         cutoff, _ = cv2.threshold(value[mask != 0], 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
         # The lit top is usually brighter than the visible side. A uniformly
-        # lit face can also be fitted directly from the whole green region.
+        # lit face can also be fitted directly from the whole red region.
         best = None
         best_error = CUBE * .20
         for face in (mask & np.uint8(value > cutoff) * 255, mask):
@@ -127,6 +131,8 @@ def cutout_target(gray, depth, k, distortion, rotation, translation):
     # 106 mm cutout outline, then verify the printed band on all four sides.
     side = .106
     bright = cv2.inRange(gray, int(gray.max() * .70), 255)
+    # Bridge thin print gaps before opening so the narrow white rim survives.
+    bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     contours, _ = cv2.findContours(bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     candidates = []

@@ -37,9 +37,9 @@ ros-lyrical-realsense2-camera = ">=4.58.4,<5"
 ros-lyrical-pilz-industrial-motion-planner = ">=2.15.2,<3"
 ros-lyrical-moveit-ros-move-group = ">=2.15.2,<3"
 ros-lyrical-moveit-kinematics = ">=2.15.2,<3"
-ros-lyrical-moveit-ros-visualization = ">=2.15.2,<3"
 ros-lyrical-ros2bag = ">=0.33.4,<0.34"
 ros-lyrical-rosbag2-storage-mcap = ">=0.33.4,<0.34"
+ros-lyrical-foxglove-bridge = ">=3.6.0,<4"
 
 [activation]
 scripts = ["tools/activate.sh"]

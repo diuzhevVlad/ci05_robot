@@ -12,10 +12,9 @@ from rclpy.utilities import remove_ros_args
 from .detection import CUBE
 from .node import TRANSFER_HEIGHT, run_node
 from .planning import rotation
-from .table_camera import DEPTH, TableCamera, table_workspace, workspace_file
+from .table_camera import DEPTH, TABLE_SIZE, TableCamera, table_workspace, workspace_file
 
 
-TABLE_SIZE = np.array([1.22, .62])  # metres along the long and short edges
 EDGE_MARGIN = .05  # cube center to table edge, including calibration uncertainty
 
 

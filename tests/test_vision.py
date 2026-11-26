@@ -10,11 +10,11 @@ class TabletopTest(unittest.TestCase):
     def test_cube_and_printed_target(self):
         # Downward camera at 0.5 m; one millimetre per pixel on the table.
         k = np.array([[500., 0, 320], [0, 500., 240], [0, 0, 1.]])
-        image = np.full((480, 640, 3), 180, np.uint8)
+        image = np.full((480, 640, 3), (65, 150, 30), np.uint8)
         depth = np.full((480, 640), 500, np.uint16)
         cv2.rectangle(image, (370, 192), (466, 288), (0, 0, 0), -1)
         cv2.rectangle(image, (373, 195), (463, 285), (255, 255, 255), -1)
-        cv2.rectangle(image, (198, 218), (242, 262), (0, 180, 0), -1)
+        cv2.rectangle(image, (198, 218), (242, 262), (0, 0, 180), -1)
         depth[218:263, 198:243] = 460
         args = image, depth, k, np.zeros(5), np.diag([1., -1., -1.]), np.array([0., 0., .5])
         center, _ = find_cube(*args)
@@ -33,11 +33,11 @@ class TabletopTest(unittest.TestCase):
         self.assertIsNone(find_cube(*args))
         self.assertIsNone(find_target(*args))
 
-    def test_cube_with_green_reflection_joined_to_face(self):
+    def test_cube_with_red_reflection_joined_to_face(self):
         hsv = np.zeros((120, 160, 3), np.uint8)
         hsv[:, :, 2] = 200
-        hsv[40:85, 60:105] = [79, 220, 125]
-        hsv[45:59, 38:60] = [79, 75, 125]
+        hsv[40:85, 60:105] = [177, 220, 125]
+        hsv[45:59, 38:60] = [177, 75, 125]
         depth = np.full(hsv.shape[:2], 500, np.uint16)
         depth[40:85, 60:105] = 460
         k = np.array([[500., 0., 82.], [0., 500., 62.], [0., 0., 1.]])
@@ -49,7 +49,7 @@ class TabletopTest(unittest.TestCase):
         image = np.full((100, 100, 3), 170, np.uint8)
         depth = np.full((100, 100), 500, np.uint16)
         face = np.array([[28, 28], [72, 28], [72, 54], [54, 72], [28, 72]])
-        cv2.fillPoly(image, [face], (40, 140, 25))
+        cv2.fillPoly(image, [face], (40, 25, 140))
         cv2.fillPoly(depth, [face], 460)
         k = np.array([[500., 0., 50.], [0., 500., 50.], [0., 0., 1.]])
         center, yaw = find_cube(image, depth, k, np.zeros(5), np.diag([1., -1., -1.]),
@@ -59,7 +59,7 @@ class TabletopTest(unittest.TestCase):
 
     def test_approach_accepts_partial_face(self):
         image = np.zeros((80, 100, 3), np.uint8)
-        cv2.circle(image, (50, 40), 9, (60, 180, 60), -1)
+        cv2.circle(image, (50, 40), 9, (60, 60, 180), -1)
         image[60:, :] = (40, 45, 30)  # Dark gripper housing.
         depth = np.full(image.shape[:2], 600, np.uint16)
         k = np.array([[500., 0., 50.], [0., 500., 40.], [0., 0., 1.]])
@@ -71,7 +71,8 @@ class TabletopTest(unittest.TestCase):
 
     def test_approach_with_wrist_camera_color_cast(self):
         hsv = np.zeros((80, 100, 3), np.uint8)
-        hsv[25:56, 35:66] = [81, 216, 145]
+        hsv[:] = [79, 196, 154]
+        hsv[25:56, 35:66] = [5, 138, 253]
         hsv[60:, :] = [79, 101, 40]  # Dark gripper also has a green hue.
         image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
         depth = np.full((80, 100), 600, np.uint16)

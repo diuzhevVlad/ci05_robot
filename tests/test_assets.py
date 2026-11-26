@@ -1,4 +1,7 @@
 import json
+import math
+
+import yaml
 import struct
 import unittest
 import xml.etree.ElementTree as ET
@@ -9,6 +12,14 @@ DESCRIPTION = ROOT / 'src/ci05_description'
 
 
 class AssetTest(unittest.TestCase):
+    def test_wrist_operating_range_matches_driver(self):
+        joint = ET.parse(DESCRIPTION / 'urdf/ci05.urdf').find("joint[@name='joint6']/limit")
+        config = yaml.safe_load((ROOT / 'src/iimt_ros2_driver/config/driver.yaml').read_text())
+        limits = config['/iimt_ros2_driver']['ros__parameters']['limits']
+        for attr, key, value in [('lower', 'min_position', -math.pi/2), ('upper', 'max_position', math.pi/2)]:
+            self.assertEqual(float(joint.get(attr)), value)
+            self.assertEqual(limits[key][5], value)
+
     def test_portable_tree_and_meshes(self):
         path = DESCRIPTION / 'urdf/ci05.urdf'
         robot = ET.parse(path).getroot()

@@ -21,7 +21,7 @@ def origin_attributes(pose):
     return vectors
 
 
-def assemble(arm_share, gripper_share, mount):
+def assemble(arm_share, gripper_share, mount, package_uris=False):
     robot = ET.Element('robot', name='ci05_ctag2f90')
     robot.append(ET.Comment('Composed CI-05 + CTAG2F90-C; mount transform is configured separately.'))
     for share, filename in [(arm_share, 'ci05.urdf'), (gripper_share, 'ctag2f90.urdf')]:
@@ -37,7 +37,8 @@ def assemble(arm_share, gripper_share, mount):
                 resolved = (path.parent / filename).resolve()
                 if not resolved.is_relative_to(package_root) or not resolved.is_file():
                     raise ValueError('Mesh outside description package or missing: ' + str(resolved))
-                mesh.set('filename', resolved.as_uri())
+                mesh.set('filename', f'package://{Path(share).name}/{resolved.relative_to(package_root)}'
+                         if package_uris else resolved.as_uri())
             robot.append(element)
     for kind in ['link', 'joint']:
         names = [e.get('name') for e in robot.findall(kind)]
@@ -51,7 +52,8 @@ def assemble(arm_share, gripper_share, mount):
             element = ET.SubElement(flange, kind, name='connector_v2_1')
             ET.SubElement(element, 'origin', **pose)
             geometry = ET.SubElement(element, 'geometry')
-            ET.SubElement(geometry, 'mesh', filename=mesh_path.as_uri(), scale='0.001 0.001 0.001')
+            ET.SubElement(geometry, 'mesh', filename=(
+                'package://ci05_description/meshes/accessories/connector_v2_1.stl' if package_uris else mesh_path.as_uri()), scale='0.001 0.001 0.001')
     if 'spacer' in mount:
         spacer = mount['spacer']
         base = robot.find("link[@name='gripper_base']")
@@ -74,13 +76,13 @@ def assemble(arm_share, gripper_share, mount):
     return robot
 
 
-def installed_model(mount_file=None, d405_preview=False):
+def installed_model(mount_file=None, d405_preview=False, package_uris=False):
     from ament_index_python.packages import get_package_share_directory
     arm = Path(get_package_share_directory('ci05_description'))
     gripper = Path(get_package_share_directory('ctag2f90_description'))
     mount_file = mount_file or Path(get_package_share_directory('ci05_manipulator')) / 'config/mount.yaml'
     mount = yaml.safe_load(Path(mount_file).read_text())
-    robot = assemble(arm, gripper, mount)
+    robot = assemble(arm, gripper, mount, package_uris)
     if d405_preview and 'connector' in mount:
         share = Path(get_package_share_directory('ci05_manipulator'))
         frame = 'd405_preview_connector_frame'

@@ -12,8 +12,7 @@ from sensor_msgs.msg import CameraInfo
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from .node import run_node
-from .reset import TABLE_SIZE
-from .table_camera import INFO, transform_matrix
+from .table_camera import INFO, TABLE_SIZE, transform_matrix
 
 
 def table_grid(center, axes, size, height):

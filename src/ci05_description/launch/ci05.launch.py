@@ -49,6 +49,6 @@ def generate_launch_description():
         DeclareLaunchArgument('robot_ip', default_value='',
                               description='Optional override; default from driver.yaml'),
         DeclareLaunchArgument('enable_motion', default_value='false', choices=['true', 'false']),
-        DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         OpaqueFunction(function=setup),
     ])

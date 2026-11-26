@@ -18,6 +18,7 @@ from shape_msgs.msg import SolidPrimitive
 
 from .planning import JOINTS, Planner, rotation
 from .detection import CUBE
+from .table_camera import TABLE_SIZE
 
 
 def call(node, service, name, request):
@@ -36,7 +37,7 @@ def call(node, service, name, request):
 def table_box(x, y, z, yaw):
     table = CollisionObject(id='table', operation=CollisionObject.ADD)
     table.header.frame_id = 'base_link'
-    table.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[1.22, .62, .04])]
+    table.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[*TABLE_SIZE, .04])]
     center = Pose()
     center.orientation.z, center.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
     center.position.x, center.position.y, center.position.z = x, y, z - .02
@@ -95,16 +96,27 @@ class PilzPlanner(Planner):
             raise ValueError('Teach the table first: reset_cube --teach')
         self.workspace = json.loads(workspace.read_text())
         if {'center', 'yaw'} <= self.workspace.keys():
-            self.table_center = self.workspace['center']
+            self.table_center = np.asarray(self.workspace['center'])
+            self.table_half_size = TABLE_SIZE / 2
             self.table_yaw = self.workspace['yaw']
         elif {'low', 'high'} <= self.workspace.keys():
             self.table_center = (np.asarray(self.workspace['low']) + self.workspace['high']) / 2
+            self.table_half_size = (np.asarray(self.workspace['high']) - self.workspace['low']) / 2
             self.table_yaw = 0.
         else:
             raise ValueError('Teach the table first: reset_cube --teach')
+        c, s = math.cos(self.table_yaw), math.sin(self.table_yaw)
+        self.table_axes = np.array([[c, s], [-s, c]])
         self.attached = []
         self.objects = []
         self.lifting_off = False
+
+    def check_pose(self, q, frames, jac, table, tcp_margin=0.):
+        xy = frames['gripper_tcp'][:2, 3]
+        local_xy = self.table_axes @ (xy - self.table_center)
+        if not np.all(abs(local_xy) + tcp_margin <= self.table_half_size):
+            raise ValueError('TCP path exceeds the calibrated table footprint')
+        super().check_pose(q, frames, jac, table, tcp_margin)
 
     def clear_previous_cube(self):
         query = GetPlanningScene.Request()

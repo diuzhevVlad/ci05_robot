@@ -115,9 +115,9 @@ void iimtRos2Driver::configure() {
                                 ", gain=" + std::to_string(servo_.gain) +
                                 "; all must be finite, a/v > 0, lookahead_time/gain >= 0");
   minimum_ = joint_parameter("limits.min_position",
-                             {-6.2832, -2.6167, -2.8783, -3.0528, -3.0528, -6.2832});
+                             {-6.2832, -2.6167, -2.8783, -3.0528, -3.0528, -1.5707963267948966});
   maximum_ =
-      joint_parameter("limits.max_position", {6.2832, 2.6167, 2.8783, 3.0528, 3.0528, 6.2832});
+      joint_parameter("limits.max_position", {6.2832, 2.6167, 2.8783, 3.0528, 3.0528, 1.5707963267948966});
   max_velocity_ = joint_parameter("limits.max_velocity", {1, 1, 1, 1, 1, 1}, true);
   max_acceleration_ = joint_parameter("limits.max_acceleration", {1.875, 2, 2, 2, 2, 2}, true);
   max_step_ = joint_parameter("limits.max_step", {.02, .02, .02, .02, .02, .02}, true);

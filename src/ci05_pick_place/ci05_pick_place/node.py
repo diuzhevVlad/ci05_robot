@@ -21,7 +21,7 @@ from std_msgs.msg import String, UInt16
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .detection import CUBE, POSE_WINDOW
-from .planning import AUXILIARY_PLAYBACK_RATE, JOINTS, JOINT_SPEED, TCP_SPEED, scale_timing
+from .planning import JOINTS, JOINT_SPEED, TCP_SPEED, auxiliary_timing
 from .pilz import PilzPlanner
 from .table_camera import workspace_file
 from moveit_msgs.msg import DisplayTrajectory, RobotTrajectory
@@ -44,6 +44,10 @@ def joint_trajectory(path, times, velocities, accelerations=None):
 
 class WaitTimeout(RuntimeError):
     pass
+
+
+class MissingSurveyDetection(WaitTimeout):
+    exit_code = 3
 
 
 def wait(read, timeout, error):
@@ -181,7 +185,7 @@ class PickPlace(Node):
             segments.append((q[first:], elapsed + t[first:], v[first:], a[first:]))
             elapsed += t[-1]
         trajectory = tuple(np.concatenate(parts) for parts in zip(*segments))
-        trajectory = scale_timing(trajectory, AUXILIARY_PLAYBACK_RATE)
+        trajectory = auxiliary_timing(trajectory)
         state = self.planner.state(trajectory[0][0], opening)
         self.display.publish(DisplayTrajectory(trajectory_start=state,
                              trajectory=[RobotTrajectory(joint_trajectory=joint_trajectory(*trajectory))]))
@@ -303,6 +307,9 @@ def run_node(task, assume_yes, name, planned=False):
         pass
     except KeyboardInterrupt:
         raise SystemExit(130)
+    except MissingSurveyDetection as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(error.exit_code) from None
     except (RuntimeError, ValueError) as error:
         sys.exit(str(error))
     finally:

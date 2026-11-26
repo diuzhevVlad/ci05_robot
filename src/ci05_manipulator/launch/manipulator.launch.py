@@ -20,7 +20,7 @@ def setup(context):
     if mode == 'display' and enabled:
         raise ValueError('Display mode has no motion drivers')
     camera = value('camera') == 'true'
-    robot, mount, _, _ = installed_model(value('mount_file') or None, d405_preview=(mode == 'display' or camera))
+    robot, mount, _, _ = installed_model(value('mount_file') or None, d405_preview=(mode == 'display' or camera), package_uris=True)
     if camera:
         if robot.find("link[@name='d405_preview_body']") is None:
             raise ValueError('The camera requires a mount file with the D405 connector')
@@ -60,7 +60,7 @@ def setup(context):
             launch_arguments={'camera_namespace': 'camera', 'camera_name': 'd405',
                               'device_type': 'D405', 'depth_module.depth_profile': '640x480x30',
                               'depth_module.color_profile': '640x480x30',
-                              'align_depth.enable': 'true', 'enable_sync': 'true', 'pointcloud.enable': 'true',
+                              'align_depth.enable': 'true', 'enable_sync': 'true', 'enable_motion': 'false', 'pointcloud.enable': 'true',
                               'pointcloud.stream_filter': '2'}.items()))
     if value('rviz') == 'true':
         share = Path(get_package_share_directory('ci05_manipulator'))
@@ -74,7 +74,7 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_motion', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('allow_retarget', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('camera', default_value='false', choices=['true', 'false']),
-        DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('mount_file', default_value=''),
         OpaqueFunction(function=setup),
     ])

@@ -7,7 +7,6 @@ from ci05_manipulator.model import installed_model
 from ci05_pick_place.planning import JOINT_ACCEL, JOINT_SPEED, TCP_SPEED
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, SetEnvironmentVariable
-from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -15,7 +14,7 @@ from launch_ros.actions import Node
 def setup(context):
     live = LaunchConfiguration('live').perform(context) == 'true'
     config = Path(get_package_share_directory('ci05_moveit_config')) / 'config'
-    robot = installed_model(d405_preview=True)[0]
+    robot = installed_model(d405_preview=True, package_uris=True)[0]
     semantic = ET.parse(config / 'ci05.srdf').getroot()
     for joint in robot.findall('joint'):
         ET.SubElement(semantic, 'disable_collisions', reason='Adjacent',
@@ -45,7 +44,7 @@ def setup(context):
     zeros['gripper_joint'] = .45
     nodes = []
     if live:
-        # MoveIt and RViz obtain the active assembly from the latched hardware description.
+        # MoveIt obtains the active assembly from the latched hardware description.
         del model['robot_description']
     else:
         nodes.extend([
@@ -56,14 +55,14 @@ def setup(context):
         ])
     return nodes + [
         Node(package='moveit_ros_move_group', executable='move_group', parameters=[model, pilz], output='screen'),
-        Node(package='rviz2', executable='rviz2', arguments=['-d', str(config / 'preview.rviz')],
-             parameters=[model], condition=IfCondition(LaunchConfiguration('rviz'))),
+        Node(package='foxglove_bridge', executable='foxglove_bridge',
+             parameters=[{'capabilities': ['assets', 'connectionGraph']}], output='screen'),
+        Node(package='ci05_moveit_config', executable='plan_path', output='screen'),
     ]
 
 
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('live', default_value='false', choices=['true', 'false']),
-        DeclareLaunchArgument('rviz', default_value='true', choices=['true', 'false']),
         OpaqueFunction(function=setup),
     ])

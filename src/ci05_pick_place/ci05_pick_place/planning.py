@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
+from ament_index_python.packages import get_package_share_directory
 import cv2
 import numpy as np
 from ruckig import InputParameter, Ruckig, Trajectory
@@ -18,12 +19,26 @@ JOINT_ACCEL = np.deg2rad(25.)
 JOINT_JERK = np.deg2rad(120.)
 
 
-AUXILIARY_PLAYBACK_RATE = 1.5
+AUXILIARY_PLAYBACK_RATE = 3.0
 
 
 def scale_timing(trajectory, rate):
     positions, times, velocities, accelerations = trajectory
     return positions, times / rate, velocities * rate, accelerations * rate**2
+
+
+def auxiliary_timing(trajectory):
+    positions, times, velocities, accelerations = trajectory
+    curve = BPoly.from_derivatives(times, np.stack((positions, velocities, accelerations), axis=1))
+    peak = np.max(abs(curve.derivative(2).c))
+    rate = AUXILIARY_PLAYBACK_RATE
+    # Use the same acceleration and jerk bounds as the 2x demonstration.
+    if peak * rate**2 > 4 * JOINT_ACCEL:
+        rate = np.sqrt(4 * JOINT_ACCEL / peak)
+    peak_jerk = np.max(abs(curve.derivative(3).c))
+    if peak_jerk * rate**3 > 8 * JOINT_JERK:
+        rate = np.cbrt(8 * JOINT_JERK / peak_jerk)
+    return scale_timing(trajectory, rate)
 
 
 def motion_profile(distance, speed, acceleration, jerk):
@@ -53,7 +68,10 @@ def origin(element):
 def collision_vertices(collision):
     shape = collision.find('geometry')[0]
     if shape.tag == 'mesh':
-        path = Path(unquote(urlparse(shape.get('filename')).path))
+        uri = urlparse(shape.get('filename'))
+        path = Path(unquote(uri.path))
+        if uri.scheme == 'package':
+            path = Path(get_package_share_directory(uri.netloc)) / path.relative_to('/')
         facets = np.dtype([('normal', '<f4', 3), ('vertices', '<f4', (3, 3)), ('flags', '<u2')])
         points = np.fromfile(path, dtype=facets, offset=84)['vertices'].reshape(-1, 3)
         points = np.unique(points, axis=0) * np.fromstring(shape.get('scale', '1 1 1'), sep=' ')
@@ -156,9 +174,11 @@ class Planner:
             # Bernstein controls bound the whole segment, including between IK knots.
             speed = np.max(np.sum(abs(dq[:, i]), axis=1))
             samples = max(1, int(np.ceil(dt * speed / .01)))
+            # Max TCP travel from the nearest sample, including between samples.
+            tcp_margin = self.tcp_reach * speed * dt / (2 * samples)
             for q in curve(np.linspace(times[i], times[i+1], samples + 1)):
                 frames, jac = self.frames(q, opening)
-                self.check_pose(q, frames, jac, table)
+                self.check_pose(q, frames, jac, table, tcp_margin)
                 tcp = np.linalg.norm(dq[:, i] @ jac[:3].T, axis=1).max()
                 bound = tcp + self.tcp_reach * speed**2 * dt / samples
                 scale = max(scale, bound / tcp_speed)
@@ -168,7 +188,7 @@ class Planner:
         return min(np.min(points @ frames[name][2, :3]) + frames[name][2, 3] - table
                    for name, points in self.geometry.items())
 
-    def check_pose(self, q, frames, jac, table):
+    def check_pose(self, q, frames, jac, table, tcp_margin=0.):
         sigma = np.linalg.svd(np.vstack((jac[:3] / .4, jac[3:])), compute_uv=False)[-1]
         if (not np.all((self.lower < q) & (q < self.upper)) or sigma < .025
                 or self.clearance(frames, table) < .005):
