@@ -58,23 +58,26 @@ def square_on_table(corners, depth_mm, k, distortion, rotation, translation, sid
 
 
 def red_mask(hsv):
-    # OpenCV hue wraps at 180, so red occupies both ends of the scale.
-    return cv2.inRange(hsv, (0, 95, 45), (12, 255, 255)) | cv2.inRange(hsv, (168, 95, 45), (179, 255, 255))
+    # The illuminated top of the red cube reached H=23 in close D405 views.
+    return cv2.inRange(hsv, (0, 95, 45), (24, 255, 255)) | cv2.inRange(hsv, (168, 95, 45), (179, 255, 255))
 
 
-def approach_center(bgr, depth_mm, k, distortion, rotation, translation):
+def approach_center(bgr, depth_mm, k, distortion, rotation, translation, *, on_table=None):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     red = red_mask(hsv)
     red = cv2.morphologyEx(red, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(red)
-    if count == 1:
-        return None
-    largest = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
-    y, x = np.nonzero((labels == largest) & (depth_mm > 0))
-    if not len(x):
-        return None
-    points = rays(np.c_[x, y], k, distortion) * (depth_mm[y, x, None] * .001)
-    return np.median(points @ rotation.T + translation, axis=0) - [0, 0, CUBE / 2]
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(red)
+    for label in np.argsort(-stats[1:, cv2.CC_STAT_AREA]) + 1:
+        x, y, w, h, _ = stats[label]
+        depth = depth_mm[y:y+h, x:x+w]
+        v, u = np.nonzero((labels[y:y+h, x:x+w] == label) & (depth > 0))
+        if len(u) < 9:
+            continue
+        points = rays(np.c_[u+x, v+y], k, distortion) * (depth[v, u, None] * .001)
+        center = np.median(points @ rotation.T + translation, axis=0) - [0, 0, CUBE / 2]
+        if on_table is None or on_table(center):
+            return center
+    return None
 
 
 def find_cube(bgr, depth_mm, k, distortion, rotation, translation):

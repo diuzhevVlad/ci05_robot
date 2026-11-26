@@ -5,6 +5,7 @@ import numpy as np
 
 from ci05_pick_place.random_start import plan_start, table_grid, view_coverage
 from ci05_pick_place.reset import TABLE_SIZE
+from ci05_pick_place.views import unoccluded
 
 
 class RandomStartTest(unittest.TestCase):
@@ -36,6 +37,19 @@ class RandomStartTest(unittest.TestCase):
             self.assertGreaterEqual(view_coverage(camera, grid, *intrinsics), .5)
             goals.append(camera[:3, 3])
         self.assertGreater(np.linalg.norm(goals[0] - goals[1]), .01)
+
+    def test_finger_occludes_object_only_along_the_optical_ray(self):
+        camera = np.eye(4)
+        corners = np.array([[x, y, .4] for x in (-.03, .03) for y in (-.03, .03)])
+        intrinsics = np.diag([400., 400., 1.]), np.zeros(5), 640, 480
+        link = 'gripper_left_pad_link'
+        geometry = {link: np.array([[x, y, .2] for x in (-.01, .01) for y in (-.01, .01)])}
+        frames = {link: np.eye(4)}
+        self.assertFalse(unoccluded(camera, corners, frames, geometry, intrinsics))
+        frames[link][0, 3] = .10
+        self.assertTrue(unoccluded(camera, corners, frames, geometry, intrinsics))
+        frames['gripper_tcp'] = np.eye(4)
+        self.assertFalse(unoccluded(camera, corners, frames, geometry, intrinsics, held_cube=geometry[link]))
 
     def test_points_behind_camera_do_not_count(self):
         points = np.array([[0., 0., -1.], [0., 0., -2.]])

@@ -1,0 +1,105 @@
+"""Calibrated wrist-camera views for tabletop motions."""
+import cv2
+import numpy as np
+from rclpy.duration import Duration
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo
+from tf2_ros import Buffer, TransformException, TransformListener
+
+from .table_camera import INFO, transform_matrix
+
+
+def view_coverage(camera, points, k, distortion, width, height):
+    optical = (points - camera[:3, 3]) @ camera[:3, :3]
+    front = optical[optical[:, 2] > 0]
+    if not len(front):
+        return 0.
+    pixels, _ = cv2.projectPoints(front, np.zeros(3), np.zeros(3), k, distortion)
+    x, y = pixels.reshape(-1, 2).T
+    # Reserve a border and the bottom quarter of the wrist image for the jaws.
+    return np.count_nonzero((.05 * width < x) & (x < .95 * width) &
+                            (.05 * height < y) & (y < .75 * height)) / len(points)
+
+
+def camera_pose(camera_xyz, aim, right_hint):
+    forward = aim - camera_xyz
+    forward = forward / np.linalg.norm(forward)
+    right = right_hint - forward * (right_hint @ forward)
+    right /= np.linalg.norm(right)
+    camera = np.eye(4)
+    camera[:3, :3] = np.column_stack((right, np.cross(forward, right), forward))
+    camera[:3, 3] = camera_xyz
+    return camera
+
+
+def camera_model(node):
+    if hasattr(node, 'wrist_model'):
+        return node.wrist_model
+    tf = Buffer()
+    listener = TransformListener(tf, node)
+    node.subscribe(CameraInfo, INFO, qos_profile_sensor_data)
+    info = node.sample(INFO)
+    try:
+        transform = tf.lookup_transform('gripper_tcp', info.header.frame_id, Time(),
+                                        timeout=Duration(seconds=3)).transform
+    except TransformException as error:
+        raise ValueError('Missing TCP to D405 transform') from error
+    intrinsics = np.asarray(info.k).reshape(3, 3), np.asarray(info.d), info.width, info.height
+    node.wrist_model = transform_matrix(transform), intrinsics
+    return node.wrist_model
+
+
+def unoccluded(camera, corners, frames, geometry, intrinsics, *, held_cube=None):
+    k, distortion, _, _ = intrinsics
+    def hull(points):
+        pixels, _ = cv2.projectPoints(points, np.zeros(3), np.zeros(3), k, distortion)
+        return cv2.convexHull(pixels.astype(np.float32))
+    target = (corners - camera[:3, 3]) @ camera[:3, :3]
+    footprint = hull(target)
+    occluders = [(name, verts) for name, verts in geometry.items()
+                 if name.startswith(('gripper_left_', 'gripper_right_'))]
+    if held_cube is not None:
+        occluders.append(('gripper_tcp', held_cube))
+    for name, vertices in occluders:
+        transform = np.linalg.solve(camera, frames[name])
+        points = vertices @ transform[:3, :3].T + transform[:3, 3]
+        points = points[(points[:, 2] > .001) & (points[:, 2] < target[:, 2].max())]
+        if len(points) >= 3 and cv2.intersectConvexConvex(footprint, hull(points))[0] > 0:
+            return False
+    return True
+
+
+def object_view(node, q, point, floor, opening, radius=.03):
+    mount, intrinsics = camera_model(node)
+    planner = node.planner
+    tcp = planner.frames(q)[0]['gripper_tcp']
+    try:
+        planner.check_footprint(tcp[:2, 3])
+    except ValueError as error:
+        raise ValueError(f'Camera move starts outside the table: {error}') from error
+    current = tcp @ mount
+    corners = point + np.array([[x, y, 0.] for x in (-radius, radius) for y in (-radius, radius)])
+    right = np.r_[current[:2, 0], 0.]
+    if np.linalg.norm(right) < .1:
+        right = np.array([1., 0., 0.])
+    for height in (.35, .42, .50):
+        for yaw in (0., np.pi / 4, -np.pi / 4, np.pi / 2, -np.pi / 2, np.pi):
+            hint = np.cos(yaw) * right + np.sin(yaw) * np.array([-right[1], right[0], 0.])
+            # Vary wrist yaw near a workspace edge. Offset the aim to frame
+            # the object in the upper half, clear of the projected jaws.
+            camera = camera_pose(point + [0., 0., height], point, hint)
+            camera[:3, 3] += camera[:3, 1] * (.08 * height)
+            goal = camera @ np.linalg.inv(mount)
+            if view_coverage(camera, corners, *intrinsics) < 1.:
+                continue
+            try:
+                path = planner.ptp(q, goal[:3, 3], goal[:3, :3], floor, opening)
+            except ValueError:
+                continue
+            frames = planner.frames(path[0][-1], opening)[0]
+            endpoint = frames['gripper_tcp'] @ mount
+            if (view_coverage(endpoint, corners, *intrinsics) == 1. and
+                    unoccluded(endpoint, corners, frames, planner.geometry, intrinsics)):
+                return path
+    raise ValueError('No reachable unobstructed camera view of the object')

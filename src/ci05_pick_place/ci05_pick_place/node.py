@@ -20,14 +20,11 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import String, UInt16
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from .detection import CUBE, POSE_WINDOW
+from .detection import POSE_WINDOW
 from .planning import JOINTS, JOINT_SPEED, TCP_SPEED, auxiliary_timing
 from .pilz import PilzPlanner
 from .table_camera import workspace_file
 from moveit_msgs.msg import DisplayTrajectory, RobotTrajectory
-
-
-TRANSFER_HEIGHT = .100  # metres above the pickup pose
 
 
 def joint_trajectory(path, times, velocities, accelerations=None):
@@ -110,9 +107,12 @@ class PickPlace(Node):
     def settled_pose(self, name, stopped):
         # Flush moving-camera frames from the detector's rolling estimate.
         after = stopped
-        deadline = time.monotonic() + 4
-        for _ in range(POSE_WINDOW):
-            msg = self.sample('/ci05_vision/' + name, after, deadline - time.monotonic())
+        deadline = time.monotonic() + 8
+        for count in range(POSE_WINDOW):
+            try:
+                msg = self.sample('/ci05_vision/' + name, after, min(4., deadline - time.monotonic()))
+            except WaitTimeout as error:
+                raise WaitTimeout(f'{error} ({count}/{POSE_WINDOW} fresh post-arrival poses)') from error
             stamp = msg.header.stamp
             after = stamp.sec + stamp.nanosec * 1e-9
         return self.pose(msg, name)
@@ -132,6 +132,13 @@ class PickPlace(Node):
             raise RuntimeError('Gripper unavailable')
         return msg, fields
 
+    def opening(self):
+        return 1 - int(self.grip_state()[1]["position"]) / 9000
+
+    def event(self, name):
+        if self.bag:
+            self.bag.command("/pick_place/event", String(data=name))
+
     def grip(self, step, target, table=None, guard=None):
         self.confirm(step)
         _, state = self.grip_state()
@@ -149,9 +156,10 @@ class PickPlace(Node):
         if guard:
             guard()
         command = UInt16(data=target)
+        issued = self.get_clock().now().nanoseconds
         self.command.publish(command)
         if self.bag:
-            self.bag.command(self.command.topic_name, command)
+            self.bag.command(self.command.topic_name, command, issued)
         moving = False
 
         def completed():
@@ -209,6 +217,7 @@ class PickPlace(Node):
             if not handle.accepted:
                 raise RuntimeError('Trajectory rejected')
             if self.bag:
+                self.event('goal ' + bytes(handle.goal_id.uuid).hex())
                 self.bag.command('/pick_place/trajectory', goal.trajectory)
             finished = handle.get_result_async()
             if stop_when:
@@ -243,34 +252,6 @@ class PickPlace(Node):
     def holding(self):
         if self.grip_state()[1]['torque_reached'] != '1':
             raise ValueError('Grip contact lost')
-
-    def descend_to_cube(self, approach_floor=-math.inf):
-        self.planner.clear_previous_cube()
-        self.grip('Open', 0)
-        center = self.approach_center()
-        table = max(center[2] - CUBE / 2, approach_floor)
-        center = np.r_[center[:2], table + CUBE / 2]
-
-        def cube_present():
-            current, angle = self.observation('cube')
-            delta = current - cube
-            if np.linalg.norm(delta) > .016 or abs(math.sin(2 * (angle - yaw))) > .35:
-                raise ValueError(f'Cube moved (XY {np.linalg.norm(delta[:2])*1000:.0f} mm, '
-                                 f'Z {delta[2]*1000:+.0f} mm, yaw {math.degrees(angle-yaw+math.pi/4)%90-45:+.0f} deg)')
-            if int(self.grip_state()[1]['position']) > 100:
-                raise ValueError('Gripper moved')
-
-        start_q = self.joints()
-        msg = self.fresh('/ci05_vision/cube')
-        cube_yaw = self.pose(msg, 'cube')[1] if msg is not None and msg.header.frame_id == 'base_link' else None
-        approach = self.planner.approach(start_q, center, table, cube_yaw)
-        arrived = self.move('Approach', approach, table=table, opening=1.)
-        cube, yaw = self.observation('cube', arrived)
-        table = cube[2] - CUBE / 2
-        descent, times = self.planner.descend(self.joints(), cube, yaw, table)
-        self.move('Descend', (descent, times), table=table, opening=1., guard=cube_present, timing_factor=.5)
-
-        return cube, yaw, descent[-1]
 
     def run_planned(self, task):
         client = Node(self.get_name() + '_planning_client')

@@ -19,6 +19,7 @@ Omit `enable_motion:=true` for observation only. For mock drivers without a USB 
 
 In Foxglove, open a **Foxglove WebSocket** connection to `ws://localhost:8765`, or use the bringup computer's LAN address from another machine. In the **3D** panel choose `base_link` as the display frame, add a URDF layer sourced from `/robot_description`, and enable:
 
+- `/ci05_workspace/markers` for the calibrated table outline and live TCP projection. In a 3D panel select `base_link` as the display frame. Green is inside, red is outside.
 - `/camera/d405/depth/color/points` for the wrist point cloud.
 - `/ci05_vision/cube` and `/ci05_vision/target` for the detected poses.
 - `/planned_tcp_path` for the latest planned TCP route.
@@ -48,7 +49,7 @@ With the combined bringup running, the table calibrated, and empty jaws, run `pi
 
 ## Cube and target detection
 
-Place the 40 mm red cube and the [printed target](docs/cube-target-a4.pdf) (90 mm inner side) on a level table. Aim the camera at the top face of the cube and the black target border. Detection uses color, aligned depth and TF at image time. For the initial approach, `/ci05_vision/approach_center` gives the median 3D point of the largest red region, shifted down by half the cube height. The close-range cube pose and the target pose require consistent measurements in at least 6 of the last 10 frames. The stamped poses in `base_link` give the cube center (`/ci05_vision/cube`) and paper center (`/ci05_vision/target`). Square yaw is defined modulo 90°. Publication stops when detection is lost. Use the message timestamp for freshness.
+Place the 40 mm red cube and the [printed target](docs/cube-target-a4.pdf) (90 mm inner side) on a level table. Aim the camera at the top face of the cube and the black target border. Detection uses color, aligned depth and TF at image time. For the initial approach, `/ci05_vision/approach_center` gives the median 3D point of the largest red region whose 3D center is compatible with the taught tabletop, shifted down by half the cube height. The close-range cube pose and the target pose require consistent measurements in at least 6 of the last 10 frames. The stamped poses in `base_link` give the cube center (`/ci05_vision/cube`) and paper center (`/ci05_vision/target`). Square yaw is defined modulo 90°. Publication stops when detection is lost. Use the message timestamp for freshness.
 
 Task motions and live motion tests keep the planned gripper TCP inside the calibrated tabletop footprint in XY, including the interpolated path between waypoints. Start with the TCP over the table.
 
@@ -62,9 +63,9 @@ Start with the calibrated table in place (see `reset_cube --teach` below). With 
 ros2 run ci05_pick_place pick_place
 ```
 
-Start with empty jaws and both the red cube and the paper target visible. Keep the scene fixed throughout the survey and demonstration. The node saves the target position from the starting pose, visits the cube for a close-range observation, and returns directly to the original joint pose. It plans and previews the complete arm route in Foxglove before starting the demonstration.
+Start with empty jaws and both the red cube and the paper target visible. Keep the scene fixed throughout the survey and demonstration. The node saves the target position from the starting pose, visits the cube for a close-range observation, and returns directly to the original joint pose. It plans and previews pickup, lift and placement in Foxglove before starting the demonstration.
 
-The arm approaches and descends to grasp, lifts and carries the cube through a waypoint above the saved target position, and finishes by releasing it 15 mm above the table. Pilz blends the interior waypoints; the two gripper commands run with the arm at rest. The carry plan includes the 40 mm cube. Contact is checked before lifting and while carrying. If the measured jaw width differs from the preplanning estimate, the node checks the planned motion at the measured width. Execution uses the surveyed poses throughout.
+Both tasks use the same grasp and placement primitives. After grasp confirmation the demonstration runs a single blended trajectory: vertical lift, retreat toward the calibrated table center, approach and descent to the surveyed target. The grasp orientation is held at the overview. Candidate TCP heights are 180, 240 and 300 mm above the transit plane, with up to 100 mm offset along the cube-to-center line if necessary. The plan checks the projected paper against the camera bounds, jaws and held cube at the overview. The `carry_start` event marks dispatch; there is no perception wait at the intermediate waypoint. Both tasks release 15 mm above the surface. The demonstration inspects the destination. Reset picks from the refined view, transfers directly to its sampled destination and retracts vertically. Confirmations affect pauses only. Contact, collision, surface and measured jaw-width checks apply during transfer.
 
 To save an episode from the project directory:
 
@@ -73,9 +74,17 @@ pixi run ros2 run ci05_pick_place pick_place -y --record recordings/episode_001
 pixi run ros2 bag info recordings/episode_001
 ```
 
-`--record DIR` writes a ROS 2 MCAP bag from the first demonstration motion through the release and its terminal observation. It contains D405 RGB, aligned depth, color camera calibration, joint feedback, gripper diagnostics and commands, and the two accepted joint trajectories on `/pick_place/trajectory`. Bag times use the node clock; image and joint-state headers retain their acquisition stamps. Choose a new directory for each episode. Interrupted recordings retain the `.partial` suffix. Omit `--record` to execute the same motions without recording and omit `-y` for CLI confirmations.
+Recording starts after the survey, before pickup. MCAP stores wrist RGB, color intrinsics, separate arm and gripper states, gripper diagnostics and commands, the robot description, goal UUIDs, accepted trajectories, driver timing and ServoJ setpoints. Depth remains available to the expert. Bag receipt times use the recorder callback clock. Image headers carry camera timestamps. The training interval ends at confirmed release. Inspection and the estimated outcome (success, failure or unknown) follow in the same bag. Inspect the final RGB for physical placement. Interrupted writes retain the `.partial` suffix.
 
-The base timing profile limits joint speed to 18 degrees/s, acceleration to 25 degrees/s², jerk to 120 degrees/s³, and TCP speed to 180 mm/s. Pick and carry use half the nominal Pilz duration for base retiming, then play the validated path at 2×. Their resulting bounds are 36 degrees/s, 100 degrees/s², 960 degrees/s³, and 360 mm/s at the TCP. Survey motions, cube reset, random start and the live motion tests use up to 3× playback of their base trajectories with joint acceleration bounded at 100 degrees/s² and jerk at 960 degrees/s³. MoveIt checks the retimed path against the scene. The operator checks unmodeled objects in the workspace.
+Export a new-format recording to an unused directory:
+
+```bash
+pixi run ros2 run ci05_pick_place export_episode recordings/episode_003 training/episode_003
+```
+
+Each row in `steps.npz` contains decision time, RGB callback receipt and capture times (ns), a validity mask and seven actions. Load the RGB PNG named by `receipt_ns`. At time t the exporter selects the last frame received by t. At the default 10 Hz it evaluates nominal joint trajectories at t and t + 100 ms using each driver's UUID-matched nominal start, then computes the relative transform in the starting TCP frame. Action columns are translation (m), rotation vector (rad) and desired gripper closure at the end of the interval (0 open, 1 close). Endpoints are held between trajectories. ServoJ lookahead is applied by the driver. Rows with negative frame age or age above `--max-age-ms` (default 150) have `valid=False`. Train on reviewed successful episodes and chunks containing only valid rows. `episode.json` contains phase times, task text and the detector's result. `inspection.png` is outside the training interval. Older bags lack the nominal trajectory origin and are rejected by this exporter.
+
+The base timing profile limits joint speed to 18 degrees/s, acceleration to 25 degrees/s², jerk to 120 degrees/s³, and TCP speed to 180 mm/s. Pick and carry use half the nominal Pilz duration for base retiming, then play the validated path at 2×. Their resulting bounds are 36 degrees/s, 100 degrees/s², 960 degrees/s³, and 360 mm/s at the TCP. Survey and inspection motions, random start and the live motion tests use up to 3× playback of their base trajectories with joint acceleration bounded at 100 degrees/s² and jerk at 960 degrees/s³. MoveIt checks the retimed path against the scene. The operator checks unmodeled objects in the workspace.
 
 ### Continuous collection
 
@@ -85,7 +94,7 @@ With bringup running and the table calibrated, start with empty jaws and run:
 pixi run ros2 run ci05_pick_place collect
 ```
 
-Each cycle runs random start → cube reset → random start → recorded pick and place with automatic confirmation. If the pick survey times out finding the cube or target, the collector tries another starting view for the same episode. A reset, planning, motion or recording failure ends the loop. Ctrl+C stops collection. The optional directory defaults to `recordings/`. Numbering continues after the highest completed or partial episode.
+Each cycle resets the cube from the current view, moves to a random start and records pick and place with automatic confirmation. A reset survey miss triggers one retry from a random view. If the pick survey times out finding the cube or target, the collector tries another starting view for the same episode. A reset, planning, motion or recording failure ends the loop. Ctrl+C stops collection. The optional directory defaults to `recordings/`. Numbering continues after the highest completed or partial episode.
 
 ## Reset the cube between episodes
 

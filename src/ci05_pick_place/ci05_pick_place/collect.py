@@ -16,8 +16,11 @@ def collect(directory, run):
     while True:
         output = directory / f'episode_{episode:03d}'
         print(output, flush=True)
-        run('random_start', '-y').check_returncode()
-        run('reset_cube', '-y').check_returncode()
+        reset = run('reset_cube', '-y')
+        if reset.returncode == MissingSurveyDetection.exit_code:
+            run('random_start', '-y').check_returncode()
+            reset = run('reset_cube', '-y')
+        reset.check_returncode()
         while True:
             run('random_start', '-y').check_returncode()
             result = run('pick_place', '-y', '--record', str(output))

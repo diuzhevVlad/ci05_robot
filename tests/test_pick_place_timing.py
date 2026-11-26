@@ -10,12 +10,43 @@ import yaml
 from scipy.interpolate import BPoly
 from moveit_msgs.msg import RobotState
 
+from ci05_pick_place.reset import reset
 from ci05_pick_place.node import PickPlace
 from ci05_pick_place.episode import DEMO_PLAYBACK_RATE, demonstrate, survey
 
 from ci05_manipulator.model import assemble
-from ci05_pick_place.pilz import PilzPlanner
+from ci05_pick_place.pilz import PilzPlanner, check_tabletop_travel
 from ci05_pick_place.planning import JOINT_SPEED, TCP_SPEED, Planner, auxiliary_timing, scale_timing
+
+
+class TabletopReplanTest(unittest.TestCase):
+    def test_joint_winding_and_reversal_with_short_tcp_path(self):
+        for angles in ([140.9, -267.9], [0., 95., 0.]):
+            path = np.zeros((len(angles), 6))
+            path[:, 0] = np.deg2rad(angles)
+            with self.assertRaisesRegex(ValueError, 'joint1 travels'):
+                check_tabletop_travel(path, np.zeros((len(path), 3)), .01)
+
+    def test_tcp_detour_relative_to_commanded_waypoints(self):
+        points = np.array([[0., 0., 0.], [.1, .2, 0.], [.2, 0., 0.]])
+        with self.assertRaisesRegex(ValueError, 'TCP travels'):
+            check_tabletop_travel(np.zeros((3, 6)), points, .2)
+        check_tabletop_travel(np.zeros((3, 6)), points, .45)
+
+    def test_retry_changes_geometry_and_preserves_goal(self):
+        p = Mock()
+        q, pose = np.zeros(6), np.eye(4)
+        steps = [('PTP', pose)]
+        p._route.side_effect = [ValueError('long turn'), 'short plan']
+        self.assertEqual(PilzPlanner.route(p, q, steps, .01, .4, home=q), 'short plan')
+        self.assertEqual([c.kwargs['linear'] for c in p._route.call_args_list], [False, True])
+        for c in p._route.call_args_list:
+            self.assertIs(c.args[1], steps)
+            self.assertIs(c.args[-1], q)
+        p.motion.side_effect = ValueError('long turn')
+        p.line.side_effect = ValueError('collision')
+        with self.assertRaisesRegex(ValueError, 'collision'):
+            PilzPlanner.ptp(p, q, pose[:3, 3], pose[:3, :3], .01, .4)
 
 
 class TcpSpeedTest(unittest.TestCase):
@@ -152,21 +183,50 @@ class TcpSpeedTest(unittest.TestCase):
         home = np.array([2.64, -.88, .91, -1.60, -1.57, -.13])
         cube = np.array([.4, -.1, .02])
         target = np.array([.5, -.2, 0.])
-        node.planner.workspace = {'table_z': 0.}
+        node.planner.workspace = {'table_z': 0., 'center': [.4, -.1], 'yaw': 0.}
         node.planner.frames.side_effect = self.planner.frames
         node.approach_center.return_value = cube
         node.observation.return_value = target, 0.
+        node.fresh.return_value = None
         node.settled_pose.return_value = cube, .3
         node.joints.return_value = home
         node.move.side_effect = [10., 20.]
-        _, _, saved, waypoint = survey(node, home)
+        with patch('ci05_pick_place.episode.object_view') as view:
+            _, _, saved, orientation, _ = survey(node, home)
+        np.testing.assert_array_equal(view.call_args.args[2], cube)
         node.observation.assert_called_once_with('target')
+        node.approach_center.assert_called_once_with()
+        node.fresh.assert_not_called()
         node.settled_pose.assert_called_once_with('cube', 10.)
         self.assertEqual([c.args[0] for c in node.move.call_args_list], ['View cube', 'Return to start'])
         self.assertLess([c[0] for c in node.method_calls].index('observation'),
                         [c[0] for c in node.method_calls].index('move'))
         np.testing.assert_array_equal(saved, target)
-        np.testing.assert_allclose(waypoint[:3, 3], [.5, -.2, .125])
+        self.assertEqual(orientation.shape, (3, 3))
+
+    def test_reset_moves_directly_from_survey_to_pick_and_retracts(self):
+        node = Mock()
+        q = np.array([2.64, -.88, .91, -1.60, -1.57, -.13])
+        cube = np.array([.4, -.1, .02])
+        node.joints.return_value = q
+        node.approach_center.return_value = cube
+        node.settled_pose.return_value = cube, .1
+        node.opening.side_effect = [1., .375]
+        p = node.planner
+        p.workspace = dict(center=cube[:2], yaw=0., table_z=0.)
+        p.frames.side_effect = self.planner.frames
+        p.table_center, p.table_yaw = cube[:2], 0.
+        p.state.return_value = RobotState()
+        path, times = np.stack([q, q]), np.array([0., 1.])
+        p.route.return_value = path, times
+        p.cartesian_trajectory.return_value = path, times, path * 0, path * 0
+        with patch('ci05_pick_place.episode.object_view') as view, patch('ci05_pick_place.episode.update_scene'):
+            reset(node)
+        self.assertEqual(view.call_count, 1)
+        self.assertEqual([call.args[0] for call in node.move.call_args_list], ['View cube', 'Retract'])
+        self.assertEqual([[kind for kind, _ in call.args[1]] for call in p.route.call_args_list],
+                         [['PTP', 'LIN'], ['LIN', 'PTP', 'LIN']])
+        self.assertEqual(node.send_trajectory.call_count, 2)
 
     def test_demonstration_finishes_at_release(self):
         node = Mock()
@@ -177,19 +237,36 @@ class TcpSpeedTest(unittest.TestCase):
         p.frames.side_effect = self.planner.frames
         path = np.stack([q, q])
         times = np.array([0., 4.])
-        p.route.side_effect = [(path, times), (path, times)]
+        p.route.side_effect = [(path, times)] * 3
         p.cartesian_trajectory.return_value = path, np.array([0., 1.]), path * 0, path * 0
+        cube, target = np.array([.6, -.3, .02]), np.array([.5, -.2, 0.])
+        node.approach_center.return_value = cube
+        node.fresh.return_value = None
+        node.observation.return_value = cube, .55 + np.pi/2
+        node.opening.side_effect = [1., .375]
+        node.settled_pose.side_effect = [(target + [0., 0., .02], 0.), (target, 0.)]
+        p.line.return_value = path, times
         node.grip_state.return_value = (None, {'position': 5625})
         p.state.return_value = RobotState()
         p.table_center, p.table_yaw = (0., 0.), 0.
         view = self.planner.frames(q)[0]['gripper_tcp']
         with patch('ci05_pick_place.episode.survey', return_value=(
-                np.array([.6, -.3, .02]), .2, np.array([.5, -.2, 0.]), view)):
-            with patch('ci05_pick_place.episode.update_scene'):
+                cube, .2, target, view[:3, :3], 0.)):
+            node.wrist_model = np.eye(4), (np.eye(3), np.zeros(5), 640, 480)
+            with (patch('ci05_pick_place.episode.update_scene'), patch('ci05_pick_place.episode.object_view'),
+                  patch('ci05_pick_place.episode.view_coverage', return_value=1.),
+                  patch('ci05_pick_place.episode.unoccluded', return_value=True)):
                 demonstrate(node)
+        node.approach_center.assert_not_called()
+        node.observation.assert_not_called()
         for call in p.cartesian_trajectory.call_args_list:
             np.testing.assert_array_equal(call.args[-1], [0., 2.])
+        steps = p.route.call_args.args[1]
+        self.assertEqual([kind for kind, _ in steps], ['LIN'] * 4)
+        np.testing.assert_allclose(steps[1][1][:3, 3], [*p.table_center, .18])
         self.assertEqual(len(node.display.publish.call_args.args[0].trajectory), 2)
         self.assertEqual([c[0] for c in node.method_calls if c[0] in ('send_trajectory', 'grip')],
                          ['send_trajectory', 'grip', 'send_trajectory', 'grip'])
-        self.assertEqual(node.grip.call_args.args[0], 'Release')
+        self.assertEqual([call.args[0] for call in node.event.call_args_list],
+                         ['start', 'grasp', 'carry_start', 'release', 'task_end', 'inspection', 'result success'])
+        self.assertEqual(node.move.call_args.args[0], 'Inspect placement')

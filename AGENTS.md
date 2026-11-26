@@ -12,7 +12,7 @@ Use the README for bringup, calibration, Foxglove and recording commands. Run co
 
 ## Hardware observations to retain
 
-- A random-start PTP selected a base rotation from +140.9° to −267.9° (409° of travel). The calibrated TCP footprint check now rejects a regression path using those endpoints. A task-space boundary does not guarantee the shortest joint-space route. A separate maximum joint excursion per move has not been implemented.
+- A random-start PTP selected a base rotation from +140.9° to −267.9° (409° of travel). The calibrated TCP footprint check now rejects a regression path using those endpoints. A task-space boundary does not guarantee the shortest joint-space route. Tabletop Pilz paths now reject more than 180 degrees of accumulated travel on any joint and excessive TCP path length before execution.
 - During the same stop the driver reported an out-of-range joint3 feedback sample and `Stop=false Clear=true`. The cause of that feedback sample is unresolved. Clear alone does not confirm a physical stop.
 - The red cube mask was checked on D405 imagery. The paper-target contour fix recovered the pose on 20 captured RGB-D frames that the previous detector rejected. These replay checks do not establish physical placement accuracy.
 - Calibration and recordings are machine-local. Preserve `recordings/` (including partial episodes) and the user's table calibration when cleaning the checkout.

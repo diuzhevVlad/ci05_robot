@@ -121,7 +121,7 @@ private:
   std::vector<Point> points_;
   std::shared_ptr<GoalHandle> active_;
   rclcpp_action::Server<Action>::SharedPtr action_, interruptible_action_;
-  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr states_;
+  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr states_, setpoints_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_,
       trajectory_timing_;
   rclcpp::TimerBase::SharedPtr timer_;

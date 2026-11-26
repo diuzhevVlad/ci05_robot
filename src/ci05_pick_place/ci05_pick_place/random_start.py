@@ -2,17 +2,12 @@
 import argparse
 import sys
 
-import cv2
 import numpy as np
-from rclpy.duration import Duration
-from rclpy.qos import qos_profile_sensor_data
-from rclpy.time import Time
 from rclpy.utilities import remove_ros_args
-from sensor_msgs.msg import CameraInfo
-from tf2_ros import Buffer, TransformException, TransformListener
 
 from .node import run_node
-from .table_camera import INFO, TABLE_SIZE, transform_matrix
+from .table_camera import TABLE_SIZE
+from .views import camera_pose, camera_model, view_coverage
 
 
 def table_grid(center, axes, size, height):
@@ -20,18 +15,6 @@ def table_grid(center, axes, size, height):
     u, v = np.meshgrid((np.arange(24) + .5) / 24 - .5, (np.arange(12) + .5) / 12 - .5)
     xy = center + (np.c_[u.ravel(), v.ravel()] * size) @ axes.T
     return np.column_stack((xy, np.full(len(xy), height)))
-
-
-def view_coverage(camera, points, k, distortion, width, height):
-    optical = (points - camera[:3, 3]) @ camera[:3, :3]
-    front = optical[optical[:, 2] > 0]
-    if not len(front):
-        return 0.
-    pixels, _ = cv2.projectPoints(front, np.zeros(3), np.zeros(3), k, distortion)
-    x, y = pixels.reshape(-1, 2).T
-    # Reserve a border and the bottom quarter of the wrist image for the jaws.
-    return np.count_nonzero((.05 * width < x) & (x < .95 * width) &
-                            (.05 * height < y) & (y < .75 * height)) / len(points)
 
 
 def plan_start(planner, q, opening, tcp_to_camera, intrinsics, workspace, rng):
@@ -47,7 +30,6 @@ def plan_start(planner, q, opening, tcp_to_camera, intrinsics, workspace, rng):
     points = table_grid(center, axes, size, z)
     tcp = planner.frames(q)[0]['gripper_tcp']
     current_camera = tcp @ tcp_to_camera
-    camera_to_tcp = np.linalg.inv(tcp_to_camera)
     # Leave the pickup area vertically before tilting the wrist.
     up = None
     start = q
@@ -60,20 +42,14 @@ def plan_start(planner, q, opening, tcp_to_camera, intrinsics, workspace, rng):
     for _ in range(64):
         aim_xy = center + axes @ (rng.uniform(-.12, .12, 2) * size)
         aim = np.r_[aim_xy, z]
-        camera = np.eye(4)
-        camera[:2, 3] = aim_xy * rng.uniform(.5, .9) + rng.uniform(-.09, .09, 2)
-        camera[2, 3] = z + rng.uniform(.50, .70)
-        forward = aim - camera[:3, 3]
-        forward /= np.linalg.norm(forward)
-        right = np.r_[axes[:, 0], 0.]
-        right -= forward * (right @ forward)
-        right /= np.linalg.norm(right)
-        if right @ current_camera[:3, 0] < 0:
-            right = -right
-        camera[:3, :3] = np.column_stack((right, np.cross(forward, right), forward))
+        xy = aim_xy * rng.uniform(.5, .9) + rng.uniform(-.09, .09, 2)
+        position = np.r_[xy, z + rng.uniform(.50, .70)]
+        camera = camera_pose(position, aim, np.r_[axes[:, 0], 0.])
+        if camera[:3, 0] @ current_camera[:3, 0] < 0:
+            camera[:3, :2] *= -1
+        goal = camera @ np.linalg.inv(tcp_to_camera)
         if view_coverage(camera, points, *intrinsics) < .50:
             continue
-        goal = camera @ camera_to_tcp
         try:
             path = planner.ptp(start, goal[:3, 3], goal[:3, :3], z, opening)
         except ValueError:
@@ -86,18 +62,9 @@ def plan_start(planner, q, opening, tcp_to_camera, intrinsics, workspace, rng):
 
 def random_start(node):
     workspace = node.planner.workspace
-    tf = Buffer()
-    listener = TransformListener(tf, node)
-    node.subscribe(CameraInfo, INFO, qos_profile_sensor_data)
-    info = node.sample(INFO)
-    try:
-        transform = tf.lookup_transform('gripper_tcp', info.header.frame_id, Time(),
-                                        timeout=Duration(seconds=3)).transform
-    except TransformException as error:
-        raise ValueError('Missing TCP to D405 transform') from error
-    opening = 1 - int(node.grip_state()[1]['position']) / 9000
-    intrinsics = np.asarray(info.k).reshape(3, 3), np.asarray(info.d), info.width, info.height
-    path = plan_start(node.planner, node.joints(), opening, transform_matrix(transform),
+    mount, intrinsics = camera_model(node)
+    opening = node.opening()
+    path = plan_start(node.planner, node.joints(), opening, mount,
                       intrinsics, workspace, np.random.default_rng())
     node.move('Start', *path, table=workspace['table_z'], opening=opening)
 

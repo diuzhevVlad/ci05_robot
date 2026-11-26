@@ -60,6 +60,14 @@ def setup(context):
             launch_arguments={'camera_namespace': 'camera', 'camera_name': 'd405',
                               'device_type': 'D405', 'depth_module.depth_profile': '640x480x30',
                               'depth_module.color_profile': '640x480x30',
+                              # D405 uses the stereo module for color as well as depth.
+                              'depth_module.enable_auto_exposure': 'false',
+                              'depth_module.exposure': '33000', 'depth_module.gain': '16',
+                              'depth_module.hdr_enabled': 'false', 'hdr_merge.enable': 'false',
+                              'colorizer.enable': 'false', 'rotation_filter.enable': 'false',
+                              'spatial_filter.enable': 'false', 'temporal_filter.enable': 'false',
+                              'hole_filling_filter.enable': 'false', 'decimation_filter.enable': 'false',
+                              'disparity_filter.enable': 'false',
                               'align_depth.enable': 'true', 'enable_sync': 'true', 'enable_motion': 'false', 'pointcloud.enable': 'true',
                               'pointcloud.stream_filter': '2'}.items()))
     if value('rviz') == 'true':

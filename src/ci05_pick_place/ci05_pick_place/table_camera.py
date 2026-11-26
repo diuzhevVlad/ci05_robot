@@ -23,6 +23,36 @@ def workspace_file():
     return config / 'ci05_pick_place' / 'workspace.json'
 
 
+def table_bounds(workspace):
+    if {'center', 'yaw'} <= workspace.keys():
+        center = np.asarray(workspace['center'])
+        half_size = TABLE_SIZE / 2
+        yaw = workspace['yaw']
+    elif {'low', 'high'} <= workspace.keys():
+        center = (np.asarray(workspace['low']) + workspace['high']) / 2
+        half_size = (np.asarray(workspace['high']) - workspace['low']) / 2
+        yaw = 0.
+    else:
+        raise ValueError('Teach the table first: reset_cube --teach')
+    c, s = math.cos(yaw), math.sin(yaw)
+    axes = np.array([[c, s], [-s, c]])
+    return center, half_size, yaw, axes
+
+
+def edge_clearances(xy, center, half_size, axes):
+    """Signed clearance to the nearer edge along each table axis, in metres."""
+    return half_size - np.abs(axes @ (xy - center))
+
+
+def cube_search_region(workspace, cube_size):
+    center, half_size, _, axes = table_bounds(workspace)
+    def contains(point):
+        # The coarse estimate uses wrist depth and may see a side face.
+        within_xy = np.all(edge_clearances(point[:2], center, half_size, axes) >= 0.)
+        return within_xy and abs(point[2] - (workspace['table_z'] + cube_size / 2)) <= .06
+    return contains
+
+
 def table_workspace(depth, k, distortion, rot, origin, target, yaw, size):
     # Each side of the square either continues onto the tabletop or faces
     # over its edge. Probe just beyond the 106 mm cutout at table height.

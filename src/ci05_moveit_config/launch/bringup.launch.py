@@ -21,6 +21,7 @@ def generate_launch_description():
         include('ci05_manipulator', 'manipulator.launch.py', mode=LaunchConfiguration('mode'),
                 enable_motion=LaunchConfiguration('enable_motion'), camera=LaunchConfiguration('camera'),
                 rviz='false'),
+        Node(package='ci05_pick_place', executable='table_markers', output='screen'),
         Node(package='ci05_pick_place', executable='detect', output='screen'),
         include('ci05_moveit_config', 'preview.launch.py', live='true'),
     ])

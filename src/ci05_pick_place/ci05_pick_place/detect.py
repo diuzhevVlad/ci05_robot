@@ -1,4 +1,5 @@
 from collections import deque
+import json
 import math
 
 import cv2
@@ -13,7 +14,8 @@ from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .detection import POSE_WINDOW, approach_center, find_cube, find_target, stable_pose
+from .table_camera import cube_search_region, workspace_file
+from .detection import CUBE, POSE_WINDOW, approach_center, find_cube, find_target, stable_pose
 
 
 class Vision(Node):
@@ -23,6 +25,9 @@ class Vision(Node):
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
         self.info = None
+        self.workspace_path = workspace_file()
+        self.workspace_stamp = None
+        self.on_table = None
         self.create_subscription(CameraInfo, '/camera/d405/color/camera_info',
                                  self.set_info, qos_profile_sensor_data)
         self.images = [Subscriber(self, Image, '/camera/d405/' + topic, qos_profile=qos_profile_sensor_data)
@@ -69,7 +74,18 @@ class Vision(Node):
         t = tf.translation
         args = (self.bridge.imgmsg_to_cv2(rgb, 'bgr8'), self.bridge.imgmsg_to_cv2(depth),
                 np.asarray(self.info.k).reshape(3, 3), np.asarray(self.info.d), rotation, np.array([t.x, t.y, t.z]))
-        center = approach_center(*args)
+        try:
+            modified = self.workspace_path.stat().st_mtime_ns
+        except FileNotFoundError:
+            modified = None
+        if modified != self.workspace_stamp:
+            self.on_table = None
+            if modified is not None:
+                workspace = json.loads(self.workspace_path.read_text())
+                if 'table_z' in workspace:
+                    self.on_table = cube_search_region(workspace, CUBE)
+            self.workspace_stamp = modified
+        center = approach_center(*args, on_table=self.on_table)
         if center is not None:
             msg = PointStamped()
             msg.header.frame_id, msg.header.stamp = 'base_link', rgb.header.stamp

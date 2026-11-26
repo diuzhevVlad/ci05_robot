@@ -165,6 +165,7 @@ void iimtRos2Driver::disconnect() {
 
 bool iimtRos2Driver::start() {
   states_ = create_publisher<sensor_msgs::msg::JointState>("joint_states", rclcpp::SensorDataQoS());
+  setpoints_ = create_publisher<sensor_msgs::msg::JointState>("~/setpoint", rclcpp::SensorDataQoS());
   diagnostics_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("~/diagnostics", 10);
   trajectory_timing_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
       "~/trajectory_timing", rclcpp::QoS(1).reliable().transient_local());
@@ -753,6 +754,13 @@ bool iimtRos2Driver::send_command(const Point &point, Time current) {
   if (!have_send_) {
     first_command_stamp_ = command_stamp;
     publish_trajectory_timing();
+  }
+  if (setpoints_->get_subscription_count()) {
+    sensor_msgs::msg::JointState sample;
+    sample.header.stamp = command_stamp;
+    sample.name = names_;
+    sample.position.assign(point.position.begin(), point.position.end());
+    setpoints_->publish(sample);
   }
   ++sends_;
   if (have_send_)

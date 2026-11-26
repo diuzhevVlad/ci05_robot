@@ -10,8 +10,8 @@ import numpy as np
 from rclpy.utilities import remove_ros_args
 
 from .detection import CUBE
-from .node import TRANSFER_HEIGHT, run_node
-from .planning import rotation
+from .episode import UnreachableDestination, survey, transfer
+from .node import run_node
 from .table_camera import DEPTH, TABLE_SIZE, TableCamera, table_workspace, workspace_file
 
 
@@ -54,62 +54,20 @@ def sample_reset_pose(rng, cube, workspace):
     raise ValueError('No reset pose inside the workspace')
 
 
-def release_pose(grasp, cube, xy, angle):
-    turn = rotation([0, 0, angle])
-    center = np.r_[xy, cube[2] + .015]
-    return center - turn @ (cube - grasp[:3, 3]), turn @ grasp[:3, :3]
-
-
 def reset(node):
-    planner = node.planner
-    workspace = planner.workspace
-    cube, yaw, _ = node.descend_to_cube(workspace.get('table_z', -math.inf))
-    q = node.joints()
-    grasp = planner.frames(q)[0]['gripper_tcp']
-    table = cube[2] - CUBE / 2
-    lifted = grasp[:3, 3] + [0, 0, TRANSFER_HEIGHT]
-
-    def drop_paths(start, release, orientation, opening):
-        corner = np.r_[release[:2], lifted[2]]
-        if node.assume_yes:
-            plan = planner.blended_lower('PTP', start, corner, release, orientation, table, opening)
-            return [('Transfer', plan)]
-        across = planner.ptp(start, corner, orientation, table, opening)
-        down = planner.line(across[0][-1], release, orientation, table, opening)
-        return [('Transfer', across), ('Lower', down)]
-
+    home = node.joints()
+    cube, yaw, _, orient, _ = survey(node, home, paper=False)
     rng = np.random.default_rng()
-    up = planner.line(q, lifted, grasp[:3, :3], table, 1.)
-    for _ in range(24):
-        xy, angle = sample_reset_pose(rng, cube, workspace)
-        release, orientation = release_pose(grasp, cube, xy, angle)
+    # Retry destination planning only, before any transfer commands have been sent.
+    for attempt in range(24):
+        xy, angle = sample_reset_pose(rng, cube, node.planner.workspace)
+        target = np.r_[xy, cube[2] - CUBE / 2]
         try:
-            moves = drop_paths(up[0][-1], release, orientation, 1.)
-            _, (last_path, _) = moves[-1]
-            planner.line(last_path[-1], release + [0, 0, .060], orientation, table, 1.)
-            break
-        except ValueError:
-            continue
-    else:
-        raise ValueError('No reachable reset pose')
-
-    node.grip('Grasp', 5900, table, lambda: node.check_start(q))
-    opening = 1 - int(node.grip_state()[1]['position']) / 9000
-    q = node.joints()
-    grasp = planner.frames(q)[0]['gripper_tcp']
-    release, orientation = release_pose(grasp, cube, xy, angle)
-    planner.attach(grasp, cube, yaw)
-    planner.lifting_off = True
-    up = planner.line(q, lifted, grasp[:3, :3], table, opening)
-    node.move('Lift', up, table=table, opening=opening, guard=node.holding, timing_factor=.5)
-    planner.lifting_off = False
-    for step, path in drop_paths(node.joints(), release, orientation, opening):
-        node.move(step, path, table=table, opening=opening, guard=node.holding, timing_factor=.5,
-                  stop_when=node.holding if node.assume_yes else None)
-    node.grip('Release', 0, table, node.holding)
-    planner.place(np.r_[xy, cube[2]], yaw + angle)
-    back = planner.line(node.joints(), release + [0, 0, .060], orientation, table, 1.)
-    node.move('Retract', back, table=table, opening=1., timing_factor=.5)
+            transfer(node, cube, yaw, target, orient, angle)
+            return
+        except UnreachableDestination:
+            if attempt == 23:
+                raise
 
 
 def main():

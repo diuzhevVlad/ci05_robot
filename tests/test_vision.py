@@ -33,6 +33,17 @@ class TabletopTest(unittest.TestCase):
         self.assertIsNone(find_cube(*args))
         self.assertIsNone(find_target(*args))
 
+    def test_warm_cube_face_in_close_d405_view(self):
+        hsv = np.full((120, 160, 3), [79, 170, 150], np.uint8)
+        hsv[40:85, 60:105] = [21, 117, 252]
+        depth = np.full(hsv.shape[:2], 500, np.uint16)
+        depth[40:85, 60:105] = 460
+        k = np.array([[500., 0., 82.], [0., 500., 62.], [0., 0., 1.]])
+        args = (cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR), depth, k, np.zeros(5),
+                np.diag([1., -1., -1.]), np.array([0., 0., .5]))
+        np.testing.assert_allclose(approach_center(*args), [0., 0., .02], atol=.001)
+        np.testing.assert_allclose(find_cube(*args)[0], [0., 0., .02], atol=.001)
+
     def test_cube_with_red_reflection_joined_to_face(self):
         hsv = np.zeros((120, 160, 3), np.uint8)
         hsv[:, :, 2] = 200
@@ -68,6 +79,20 @@ class TabletopTest(unittest.TestCase):
         self.assertIsNone(find_cube(*args))
         depth[:] = 0
         self.assertIsNone(approach_center(*args))
+
+    def test_large_warm_background_outside_table(self):
+        from ci05_pick_place.table_camera import cube_search_region
+        region = cube_search_region(dict(low=[-.2, -.2], high=[.2, .2], table_z=0.), .04)
+        image = np.zeros((100, 140, 3), np.uint8)
+        image[:30, :35] = (35, 75, 180)
+        image[40:61, 60:81] = (20, 50, 165)
+        depth = np.full(image.shape[:2], 460, np.uint16)
+        depth[:30, :35] = 1700
+        k = np.array([[300., 0., 70.], [0., 300., 50.], [0., 0., 1.]])
+        args = image, depth, k, np.zeros(5), np.diag([1., -1., -1.]), np.array([0., 0., .5])
+        np.testing.assert_allclose(approach_center(*args, on_table=region), [0., 0., .02], atol=.001)
+        image[40:61, 60:81] = 0
+        self.assertIsNone(approach_center(*args, on_table=region))
 
     def test_approach_with_wrist_camera_color_cast(self):
         hsv = np.zeros((80, 100, 3), np.uint8)
