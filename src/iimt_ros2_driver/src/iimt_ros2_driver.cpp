@@ -169,6 +169,23 @@ bool iimtRos2Driver::start() {
   diagnostics_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("~/diagnostics", 10);
   trajectory_timing_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
       "~/trajectory_timing", rclcpp::QoS(1).reliable().transient_local());
+  if (parameter<bool>("servol.enabled", false)) {
+    const double delay_ms = parameter<double>("servol.feedback_delay_ms", mock_ ? 0. : advance_s_ * 1000.);
+    if (!std::isfinite(delay_ms) || delay_ms < 0. || delay_ms > 1000.)
+      throw std::invalid_argument("servol.feedback_delay_ms must be within 0..1000 ms");
+    servo_feedback_delay_ = std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double, std::milli>(delay_ms));
+    servo_max_joint_lead_ = parameter<double>("servol.max_joint_lead_rad", .08);
+    if (!std::isfinite(servo_max_joint_lead_) || servo_max_joint_lead_ <= 0.)
+      throw std::invalid_argument("servol.max_joint_lead_rad must be finite and positive");
+    const auto urdf = parameter<std::string>("robot_description", "");
+    const auto bounds = parameter<std::vector<double>>("servol.workspace", {});
+    cartesian_ = std::make_unique<CartesianServo>(urdf, names_, bounds);
+    servo_tcp_ = create_publisher<PoseStamped>("~/servol_tcp", rclcpp::SensorDataQoS());
+    servo_accepted_ = create_publisher<PoseStamped>("~/servol_accepted", 1);
+    servo_targets_ = create_subscription<PoseStamped>("~/servol_target", rclcpp::QoS(1),
+        [this](const PoseStamped &msg) { receive_servo_target(msg); });
+  }
   if (!connect())
     return false;
   // Hardware startup does not wait for feedback; goals require a fresh cached sample.
@@ -315,6 +332,8 @@ iimtRos2Driver::goal_requested(const rclcpp_action::GoalUUID &,
       throw std::invalid_argument("Motion disabled: enable_motion=false");
     if (!fault_.empty())
       throw std::invalid_argument("Driver fault latched: " + fault_);
+    if (servo_active_)
+      throw std::invalid_argument("ServoL owns commands");
     if (active_ || pending_goal_)
       throw std::invalid_argument(
           "Another goal owns commands: active=" + std::to_string(bool(active_)) +
@@ -565,6 +584,8 @@ void iimtRos2Driver::fail(const std::string &message) {
   if (fault_.empty())
     fault_ = identity() + "; " + message + "; " + execution_context();
   RCLCPP_ERROR(get_logger(), "%s %s", identity().c_str(), message.c_str());
+  if (servo_active_)
+    end_servo();
   finish(Action::Result::PATH_TOLERANCE_VIOLATED, message);
 }
 
@@ -673,7 +694,7 @@ bool iimtRos2Driver::consume_state() {
     return false;
   consumed_generation_ = snapshot.generation;
   state_read_duration_ = snapshot.sample_duration;
-  if (active_ && snapshot.sample_duration > state_timeout_) {
+  if ((active_ || servo_active_) && snapshot.sample_duration > state_timeout_) {
     fail("Joint read exceeded state_timeout (detected after return): read_duration_s=" +
          std::to_string(snapshot.sample_duration) + " state_timeout_s=" +
          std::to_string(state_timeout_) + "; returned sample was not accepted");
@@ -707,6 +728,17 @@ void iimtRos2Driver::accept_state(const Joints &measured, Time received,
   message.position.assign(actual_.begin(), actual_.end());
   message.velocity.assign(velocity_.begin(), velocity_.end());
   states_->publish(message);
+  if (servo_tcp_ && servo_tcp_->get_subscription_count()) {
+    PoseStamped tcp;
+    tcp.header.stamp = stamp;
+    tcp.header.frame_id = "base_link";
+    const auto frame = cartesian_->pose(actual_);
+    auto &p = tcp.pose.position;
+    p.x = frame.p.x(); p.y = frame.p.y(); p.z = frame.p.z();
+    auto &q = tcp.pose.orientation;
+    frame.M.GetQuaternion(q.x, q.y, q.z, q.w);
+    servo_tcp_->publish(tcp);
+  }
 }
 
 bool iimtRos2Driver::send_command(const Point &point, Time current) {
@@ -909,6 +941,79 @@ void iimtRos2Driver::warn_timing(const char *stage, double duration, uint64_t &c
               stage, duration, period_, max_lateness_);
 }
 
+void iimtRos2Driver::end_servo() {
+  stop_motion();
+  servo_active_ = false;
+  have_send_ = false;
+  servo_velocity_.fill(0.);
+}
+
+void iimtRos2Driver::receive_servo_target(const PoseStamped &msg) {
+  if (!enabled_ || active_ || pending_goal_ || !fault_.empty())
+    return;
+  try {
+    const auto stamp = rclcpp::Time(msg.header.stamp);
+    const double age = (now() - stamp).seconds();
+    if (stamp.nanoseconds() <= servo_stamp_ns_ || age < 0. || age > .15)
+      return;  // Delayed/repeated packets never extend the watchdog.
+    if (msg.header.frame_id != "base_link")
+      throw std::invalid_argument("ServoL target frame must be base_link");
+    const auto goal = cartesian_->target(msg.pose);
+    if (!have_state_ || seconds(Clock::now(), state_time_) > state_timeout_ || state_read_duration_ > state_timeout_)
+      throw std::runtime_error("ServoL requires fresh joint feedback");
+    if (!servo_active_) {
+      have_send_ = false;
+      servo_velocity_.fill(0.);
+      servo_history_.reset(actual_);
+    }
+    servo_start_ = cartesian_->pose(have_send_ ? last_command_ : actual_);
+    servo_target_ = goal;
+    servo_received_ = Clock::now();
+    servo_stamp_ns_ = stamp.nanoseconds();
+    servo_active_ = true;
+    servo_accepted_->publish(msg);
+  } catch (const std::exception &error) {
+    if (servo_active_)
+      end_servo();
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "%s", error.what());
+  }
+}
+
+void iimtRos2Driver::tick_servo(Time current) {
+  const double age = (now().nanoseconds() - servo_stamp_ns_) * 1e-9;
+  if (age < 0. || age > .2 || seconds(current, servo_received_) > .2) {
+    end_servo();
+    return;
+  }
+  try {
+    if (seconds(current, state_time_) > state_timeout_ || state_read_duration_ > state_timeout_)
+      throw std::runtime_error("Stale feedback during ServoL");
+    const auto &ref = have_send_ ? last_command_ : actual_;
+    const auto &expected = servo_history_.expected_at(state_time_ - servo_feedback_delay_);
+    for (size_t i = 0; i < 6; ++i)
+      if (std::abs(expected[i] - actual_[i]) > path_tolerance_)
+        throw std::runtime_error("ServoL delayed tracking error: " +
+                                 joint_context(i, expected[i], path_tolerance_) +
+                                 " latest_command_rad=" + std::to_string(ref[i]));
+    const double dt = have_send_ ? std::min(period_, seconds(current, send_time_)) : period_;
+    if (dt <= 0.)
+      throw std::runtime_error("Invalid ServoL dispatch interval");
+    const Point next = cartesian_->step(ref, actual_, servo_velocity_, servo_start_, servo_target_,
+                                        seconds(current, servo_received_),
+                                        max_velocity_, max_acceleration_, dt);
+    for (size_t i = 0; i < 6; ++i)
+      if (std::abs(next.position[i] - actual_[i]) > servo_max_joint_lead_)
+        throw std::runtime_error("ServoL joint command lead exceeded: " +
+                                 joint_context(i, next.position[i], servo_max_joint_lead_));
+    if (send_command(next, current)) {
+      servo_history_.record(send_time_, last_command_);
+      servo_velocity_ = next.velocity;
+    }
+  } catch (const std::exception &error) {
+    fail(error.what());
+  }
+}
+
 void iimtRos2Driver::tick() {
   const auto current = Clock::now();
   const double interval = seconds(current, last_tick_);
@@ -924,8 +1029,12 @@ void iimtRos2Driver::tick() {
     warn_timing("Timer dispatch", interval, dispatch_overruns_);
     if (fault_.empty() && active_)
       execute(Clock::now(), new_state);
-    else if (fault_.empty() && mock_)
-      read_state();
+    else if (fault_.empty()) {
+      if (mock_)
+        read_state();
+      if (servo_active_)
+        tick_servo(Clock::now());
+    }
   }
   if (failed_stop_time_ != Time{} && current >= next_stop_sample_) {
     if (seconds(current, failed_stop_time_) <= 5.) {
@@ -1014,6 +1123,11 @@ void iimtRos2Driver::publish_diagnostics(Time current) {
   };
   add("enable_motion", enabled_ ? "true" : "false");
   add("use_mock_hardware", mock_ ? "true" : "false");
+  add("servol_active", servo_active_ ? "true" : "false");
+  if (cartesian_) {
+    add("servol_feedback_delay_ms", std::to_string(std::chrono::duration<double, std::milli>(servo_feedback_delay_).count()));
+    add("servol_max_joint_lead_rad", std::to_string(servo_max_joint_lead_));
+  }
   add("active_goal", active_ ? "true" : "false");
   add("stop_pending", motion_sent_ ? "true" : "false");
   add("feedback_transport", feedback_transport_);

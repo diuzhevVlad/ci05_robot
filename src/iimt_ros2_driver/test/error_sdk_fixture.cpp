@@ -3,14 +3,18 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <mutex>
 
 namespace {
 std::mutex mutex;
 std::array<double, 6> position{};
+using Clock = std::chrono::steady_clock;
+std::deque<std::pair<Clock::time_point, std::array<double, 6>>> delayed;
 bool enabled(const char *name) {
   const char *value = std::getenv(name);
   return value && std::strcmp(value, "1") == 0;
@@ -19,6 +23,8 @@ bool enabled(const char *name) {
 
 BOOL API_Login(const char *, int, JTRHD &handle) {
   static JTRHD next = 0;
+  if (!next && enabled("IIMT_TEST_SERVO_SEED"))
+    position = {-.3, -1.3, 1.3, -1.2, -1.4, .2};
   handle = ++next;
   return TRUE;
 }
@@ -28,6 +34,11 @@ BOOL API_Logout(JTRHD &handle) {
 }
 BOOL API_GetRobotJointRad(JTRHD, JointRad *state) {
   std::lock_guard<std::mutex> lock(mutex);
+  const auto now = Clock::now();
+  while (!delayed.empty() && delayed.front().first <= now) {
+    position = delayed.front().second;
+    delayed.pop_front();
+  }
   std::copy(position.begin(), position.end(), state->robotRad);
   if (position[0] == .1 && enabled("IIMT_TEST_OSCILLATE")) {
     static double offset = .0008;
@@ -43,7 +54,13 @@ BOOL API_Servoj(JTRHD, ServojParam *command) {
     return FALSE;
   if (enabled("IIMT_TEST_FOLLOW_COMMAND")) {
     std::lock_guard<std::mutex> lock(mutex);
-    std::copy(command->q, command->q + 6, position.begin());
+    if (enabled("IIMT_TEST_DELAY_SERVO")) {
+      auto &sample = delayed.emplace_back();
+      sample.first = Clock::now() + std::chrono::milliseconds(330);
+      std::copy_n(command->q, 6, sample.second.begin());
+    } else {
+      std::copy_n(command->q, 6, position.begin());
+    }
   }
   return TRUE;
 }

@@ -16,6 +16,8 @@
 
   <depend>rclcpp</depend>
   <depend>rclcpp_action</depend>
+  <depend>kdl_parser</depend>
+  <depend>geometry_msgs</depend>
   <depend>control_msgs</depend>
   <depend>trajectory_msgs</depend>
   <depend>sensor_msgs</depend>

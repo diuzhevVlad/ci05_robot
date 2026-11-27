@@ -17,11 +17,17 @@ find_package(ament_cmake REQUIRED)
 find_package(Threads REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(control_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(kdl_parser REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(rcl_interfaces REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(rclcpp_action REQUIRED)
+
+add_library(ci05_cartesian_servo STATIC src/cartesian_servo.cpp)
+target_include_directories(ci05_cartesian_servo PUBLIC include)
+target_link_libraries(ci05_cartesian_servo PUBLIC kdl_parser::kdl_parser ${geometry_msgs_TARGETS})
 
 add_executable(iimt_ros2_driver src/iimt_ros2_driver.cpp src/joint_reader.cpp src/main.cpp)
 
@@ -40,7 +46,7 @@ set_target_properties(iimt_vendor_sdk PROPERTIES
 target_link_libraries(iimt_ros2_driver iimt_vendor_sdk Threads::Threads)
 
 set(ros_dependencies
-  rclcpp::rclcpp rclcpp_action::rclcpp_action
+  ci05_cartesian_servo rclcpp::rclcpp rclcpp_action::rclcpp_action
   ${control_msgs_TARGETS} ${trajectory_msgs_TARGETS} ${diagnostic_msgs_TARGETS}
   ${rcl_interfaces_TARGETS} ${sensor_msgs_TARGETS})
 target_link_libraries(iimt_ros2_driver ${ros_dependencies})

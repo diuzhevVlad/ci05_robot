@@ -2,6 +2,9 @@
 #define IIMT_ROS2_DRIVER_H_
 
 #include "trajectory.hpp"
+#include "cartesian_servo.hpp"
+#include "servo_tracking.hpp"
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include "joint_reader.hpp"
 #pragma pack(push)
 #include "robotapi.h"
@@ -50,6 +53,10 @@ private:
   bool send_command(const Point &point, Time now);
   void warn_timing(const char *stage, double duration, uint64_t &counter);
   void tick();
+  using PoseStamped = geometry_msgs::msg::PoseStamped;
+  void receive_servo_target(const PoseStamped &message);
+  void tick_servo(Time current);
+  void end_servo();
   void execute(Time now, bool new_state);
   bool evaluate_state(bool new_state);
   Point reference_at(double elapsed) const;
@@ -125,6 +132,17 @@ private:
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_,
       trajectory_timing_;
   rclcpp::TimerBase::SharedPtr timer_;
+  std::unique_ptr<CartesianServo> cartesian_;
+  rclcpp::Subscription<PoseStamped>::SharedPtr servo_targets_;
+  rclcpp::Publisher<PoseStamped>::SharedPtr servo_tcp_, servo_accepted_;
+  bool servo_active_{false};
+  KDL::Frame servo_start_, servo_target_;
+  Joints servo_velocity_{};
+  ServoCommandHistory servo_history_;
+  Clock::duration servo_feedback_delay_{};
+  double servo_max_joint_lead_{.08};
+  Time servo_received_{};
+  int64_t servo_stamp_ns_{0};
   uint64_t read_timeouts_{0};
   uint64_t sends_{0}, reads_{0}, missed_slots_{0}, last_timer_slot_{0};
   uint64_t dispatch_overruns_{0}, start_overruns_{0}, send_overruns_{0}, cycle_overruns_{0};

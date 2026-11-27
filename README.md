@@ -132,6 +132,71 @@ The D405 faces the fingers. Its screw line is 27.6 mm above the top reinforcemen
 
 Verify the seating and TCP for motion planning. Gripper kinematics and camera pose are approximate. Isaac physics has yet to be validated.
 
+## VLA Cartesian servo
+
+Start the combined bringup with `enable_servol:=true` and a taught table. To exercise the complete arm path with a simulated arm, use the isolated smoke test below. It supplies its own table calibration and positions the mock in a nonsingular starting pose.
+
+```bash
+pixi run python tests/ros_servol_smoke.py
+```
+
+For a first hardware probe, use a stationary arm well inside the calibrated footprint, with a clear path upward and the operator at the pendant. Verify that any running pendant program permits external arm commands. Start one hardware bringup with `enable_servol:=true enable_motion:=true`. The following commands are separate operator steps.
+
+```bash
+pixi run python tools/servol_probe.py          # read TCP, table clearance and driver status
+pixi run python tools/servol_probe.py --move   # one +2 mm base-Z target, then observe for 2.2 s
+```
+
+The probe prints the controller acknowledgment, ServoJ setpoint count, measured final XYZ delta and peak upward travel. The single command expires under the normal 200 ms watchdog. Hardware tracking delay can reduce the measured travel. If Stop/Clear faults, check the robot at the pendant before another attempt.
+
+The topic chain for the real and mock controllers is the same.
+
+| Topic | Message | Contract |
+|---|---|---|
+| `/vla/tcp_delta` | `geometry_msgs/msg/PoseStamped` | One relative motion over 100 ms. Stamp with the decision time in ROS time. Frame is `gripper_tcp`. Position is local XYZ in metres. Orientation is the unit quaternion corresponding to the policy's local rotation vector in radians (identity for pure translation). |
+| `/iimt_ros2_driver/servol_tcp` | `geometry_msgs/msg/PoseStamped` | Measured TCP in `base_link`, computed from actual joint feedback and the assembled URDF. |
+| `/iimt_ros2_driver/servol_target` | `geometry_msgs/msg/PoseStamped` | Safety-layer output in `base_link`, with the original decision timestamp. The controller consumes this absolute target. |
+
+The policy publishes the first action from each fresh RGB window to `/vla/tcp_delta` at 10 Hz. Create a depth-1 publisher on the policy node and send the first decoded action after each inference. Carry the original decision timestamp through inference.
+
+```python
+from geometry_msgs.msg import PoseStamped
+from scipy.spatial.transform import Rotation
+
+publisher = node.create_publisher(PoseStamped, '/vla/tcp_delta', 1)
+
+def publish_arm_step(action, decision_stamp):
+    msg = PoseStamped()
+    msg.header.frame_id = 'gripper_tcp'
+    msg.header.stamp = decision_stamp
+    msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = map(float, action[:3])
+    q = msg.pose.orientation
+    q.x, q.y, q.z, q.w = Rotation.from_rotvec(action[3:6]).as_quat().tolist()
+    publisher.publish(msg)
+```
+
+The seventh action value is the separate gripper command. Octo inference and jaw commands are owned by the policy client.
+
+The safety node starts the stream from measured TCP at or before the decision. Consecutive deltas accumulate from the last controller-acknowledged target (`/iimt_ros2_driver/servol_accepted`), which preserves nominal trajectory increments while the joints catch up. A gap over 150 ms or a missing acknowledgment starts the next delta from feedback. Target lead over measured TCP is limited to 36 mm and 0.1 rad before clipping XY in the calibrated table axes and clamping Z above the taught surface. Its default inset is 5 mm at the edges and above the surface. Both nodes load the same calibration at launch. A new table teaching takes effect after relaunch. Commands and their reference poses each have a 150 ms freshness limit. Duplicate commands do not refresh the target.
+
+The driver interpolates each accepted Cartesian reference over 100 ms and resolves velocity with a damped URDF Jacobian for `gripper_tcp` at the ServoJ command rate (125 Hz by default). It limits joint velocity, acceleration, position and step, checks measured TCP and the swept commanded joint step against the calibrated table, and monitors tracking error and singularity. Running trajectories and ServoL have exclusive use of the arm. Expiring the 200 ms command watchdog invokes the driver's Stop/Clear path.
+
+For each joint feedback sample, the driver compares the measured angle with the last ServoJ command sent at or before the sample receive time minus `servol.feedback_delay_ms`. At stream start the reference is the measured starting angle. The delay defaults to the measured ServoJ lag from `trajectory_advance_ms` on hardware (330 ms on this arm). The immediate mock defaults to zero. VLA commands are dispatched as they arrive. A delayed tracking error over 0.05 rad or a proposed command more than `servol.max_joint_lead_rad` (0.08 rad) from the measured joint position stops the stream. The driver diagnostics report the selected delay and lead limit.
+
+On a mock replay of hardware episode 001, all 233 recorded expert arm commands passed the filter. With the original Cartesian deltas at 10 Hz and scale 1, sampled TCP position error relative to the nominal demonstration was 0.34 mm median and 1.94 mm maximum. This replay exercised arm motion with no object physics.
+
+This workspace guard covers the TCP point. Finger, cube and arm-link collision geometry and physical stopping distance lie outside its scope. Hardware tracking delay and stopping distance require measurement on the installed arm.
+
+### Keyboard teleoperation
+
+With the ServoL bringup running and motion enabled, open the keyboard window from a second terminal.
+
+```bash
+pixi run ros2 run ci05_pick_place servol_teleop
+```
+
+All six keys use the gripper TCP frame. W/S advance toward the fingertips or retract along tool +Z/−Z. With the fingers pointing down, W approaches the table. A/D translate along tool +Y/−Y. Q/E roll about tool +Z/−Z through the TCP. The safety layer projects each target into the calibrated tabletop workspace. Translation is 2 mm and rotation is 1° per 100 ms command. Diagonal translation has the same speed as a single axis. The focused window accepts English and Russian keyboard layouts. Releasing all keys, switching windows or exiting with Esc ends publication. The controller's 200 ms watchdog handles the last command. The window uses the same `/vla/tcp_delta` safety input and supports one active publisher on that topic.
+
 ## Gripper slider
 
 Run separately from manipulator bringup, one command per terminal. The slider commands immediate motion. Keep the jaws clear.

@@ -6,6 +6,9 @@
     enable_motion: false
     use_mock_hardware: false
     trajectory_advance_ms: 330.0  # Measured ServoJ tracking lag on this CI-05; nominal feedback time is unchanged.
+    servol:
+      # Feedback delay defaults to trajectory_advance_ms on hardware and zero in mock.
+      max_joint_lead_rad: 0.08
     command_rate: 125.0
     # Independent reader; network waits never hold the snapshot mutex.
     read_rate: 125.0

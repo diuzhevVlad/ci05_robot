@@ -13,3 +13,5 @@ python -m unittest discover -s tests
 python tests/ros_smoke.py
 python tests/ros_gripper_smoke.py
 python tests/ros_manipulator_smoke.py
+python tests/ros_servol_smoke.py
+python tests/ros_servol_tracking.py

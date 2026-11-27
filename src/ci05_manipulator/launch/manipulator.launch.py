@@ -1,4 +1,5 @@
 """One model and launch, independent arm/gripper command interfaces."""
+import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -46,6 +47,9 @@ def setup(context):
                                                  ('ctag2f90_driver', 'ctag2f90_node', 'gripper/joint_states')]:
             config = Path(get_package_share_directory(package)) / 'config/driver.yaml'
             overrides = {'enable_motion': enabled, 'use_mock_hardware': mode == 'mock'}
+            if package == 'iimt_ros2_driver' and value('servol_workspace'):
+                overrides.update({'servol.enabled': True, 'robot_description': description,
+                                  'servol.workspace': json.loads(value('servol_workspace'))})
             if package == 'iimt_ros2_driver' and mode == 'mock':
                 overrides['trajectory_advance_ms'] = 0.0
             if package == 'ctag2f90_driver':
@@ -83,6 +87,7 @@ def generate_launch_description():
         DeclareLaunchArgument('allow_retarget', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('camera', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('servol_workspace', default_value=''),
         DeclareLaunchArgument('mount_file', default_value=''),
         OpaqueFunction(function=setup),
     ])
