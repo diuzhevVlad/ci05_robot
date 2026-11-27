@@ -5,7 +5,7 @@ import re
 import subprocess
 
 from ament_index_python.packages import get_package_prefix
-from .node import MissingSurveyDetection
+from .node import MissingSurveyDetection, PickupPlanRejected, UnobservableCarry
 
 
 def collect(directory, run):
@@ -16,18 +16,25 @@ def collect(directory, run):
     while True:
         output = directory / f'episode_{episode:03d}'
         print(output, flush=True)
-        reset = run('reset_cube', '-y')
+        reset = run('reset_cube', '-y', '--next-start')
         if reset.returncode == MissingSurveyDetection.exit_code:
             run('random_start', '-y').check_returncode()
-            reset = run('reset_cube', '-y')
+            reset = run('reset_cube', '-y', '--next-start')
         reset.check_returncode()
+        retried_pickup = False
         while True:
-            run('random_start', '-y').check_returncode()
             result = run('pick_place', '-y', '--record', str(output))
-            if result.returncode != MissingSurveyDetection.exit_code:
-                result.check_returncode()
-                break
-        episode += 1
+            if result.returncode == UnobservableCarry.exit_code:
+                break  # Reset the layout and reuse its unused episode number.
+            if not retried_pickup and result.returncode in (MissingSurveyDetection.exit_code, PickupPlanRejected.exit_code):
+                retried_pickup = result.returncode == PickupPlanRejected.exit_code
+                if retried_pickup:
+                    print('Pickup plan rejected. Retrying once from a new starting view.', flush=True)
+                run('random_start', '-y').check_returncode()
+                continue
+            result.check_returncode()
+            episode += 1
+            break
 
 
 def main():

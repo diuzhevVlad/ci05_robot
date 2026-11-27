@@ -1,14 +1,36 @@
 import unittest
 from unittest.mock import Mock
+import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from ci05_pick_place.random_start import plan_start, table_grid, view_coverage
+from ci05_manipulator.model import installed_model
+from ci05_pick_place.planning import Planner
+from ci05_pick_place.random_start import plan_retreat, plan_start, table_grid, view_coverage
+from ci05_pick_place.table_camera import table_bounds
 from ci05_pick_place.reset import TABLE_SIZE
 from ci05_pick_place.views import unoccluded
 
 
 class RandomStartTest(unittest.TestCase):
+    def test_low_extended_elbow_retreats_toward_base_edge_and_requires_zero_roll(self):
+        planner = Planner(ET.tostring(installed_model()[0]))
+        q = np.deg2rad([154.088, -27.864, 8.784, -70.92, -90., -55.599])
+        tcp = planner.frames(q)[0]['gripper_tcp']
+        z = .001438
+        center, half, _, axes = table_bounds(dict(center=[.59666, -.35991], yaw=-2.23645))
+        neutral = q.copy()
+        neutral[-1] = 0.
+        ts = np.array([0., 1.])
+        planner.line = Mock(side_effect=[(np.array([q, q]), ts), (np.array([q, neutral]), ts)])
+        path, _ = plan_retreat(planner, q, 1., tcp, z, center, half, axes)
+        self.assertEqual(path[-1, -1], 0.)
+        for call, distance in zip(planner.line.call_args_list, [.08, .14], strict=True):
+            _, xyz, orientation, _, _ = call.args
+            np.testing.assert_allclose(axes @ (xyz[:2] - tcp[:2, 3]), [0., -distance], atol=1e-8)
+            self.assertAlmostEqual(xyz[2] - z, .13)
+            np.testing.assert_allclose(orientation[:, 2], tcp[:3, 2], atol=1e-5)
+
     def test_distinct_views_with_table_coverage(self):
         q = np.zeros(6)
         mount = np.array([[0, 1, 0, -.075], [-1, 0, 0, .01], [0, 0, 1, -.216], [0, 0, 0, 1.]])

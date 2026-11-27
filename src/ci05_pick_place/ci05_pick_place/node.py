@@ -47,6 +47,14 @@ class MissingSurveyDetection(WaitTimeout):
     exit_code = 3
 
 
+class UnobservableCarry(RuntimeError):
+    exit_code = 4
+
+
+class PickupPlanRejected(RuntimeError):
+    exit_code = 5
+
+
 def wait(read, timeout, error):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -139,9 +147,11 @@ class PickPlace(Node):
         if self.bag:
             self.bag.command("/pick_place/event", String(data=name))
 
-    def grip(self, step, target, table=None, guard=None):
+    def grip(self, step, target, table=None, guard=None, *, require_empty=False):
         self.confirm(step)
         _, state = self.grip_state()
+        if require_empty and state['torque_reached'] == '1' and int(state['position']) >= 100:
+            raise RuntimeError('Gripper reports contact before survey; secure the object and start with empty jaws')
         if target == 0 and state["position_reached"] == "1" and int(state["position"]) < 100:
             if guard:
                 guard()
@@ -172,7 +182,9 @@ class PickPlace(Node):
             if moving and msg.message in ('position_reached', 'torque_contact', 'idle'):
                 if target and state['torque_reached'] == '1' and 500 < position < target:
                     return True
-                raise RuntimeError('No grip contact' if target else 'Gripper did not open')
+                reason = 'No grip contact' if target else 'Gripper did not open'
+                raise RuntimeError(f'{reason}: requested={target}, measured={position}, '
+                                   f'position_reached={state["position_reached"]}, torque_reached={state["torque_reached"]}')
         try:
             wait(completed, 18, 'Gripper timeout')
         except KeyboardInterrupt:
@@ -185,10 +197,14 @@ class PickPlace(Node):
     def move(self, step, *paths, table, opening, guard=None, stop_when=None, timing_factor=1.):
         segments = []
         elapsed = 0.
-        for path, times in paths:
-            knot_times = times * timing_factor if times is not None else None
-            q, t, v, a = self.planner.cartesian_trajectory(
-                path, JOINT_SPEED, TCP_SPEED, table, opening, knot_times)
+        for segment in paths:
+            if len(segment) == 4:
+                q, t, v, a = segment
+            else:
+                path, times = segment
+                knot_times = times * timing_factor if times is not None else None
+                q, t, v, a = self.planner.cartesian_trajectory(
+                    path, JOINT_SPEED, TCP_SPEED, table, opening, knot_times)
             first = 1 if segments else 0
             segments.append((q[first:], elapsed + t[first:], v[first:], a[first:]))
             elapsed += t[-1]
@@ -288,11 +304,12 @@ def run_node(task, assume_yes, name, planned=False):
         pass
     except KeyboardInterrupt:
         raise SystemExit(130)
-    except MissingSurveyDetection as error:
+    except (MissingSurveyDetection, UnobservableCarry, PickupPlanRejected) as error:
         print(error, file=sys.stderr)
         raise SystemExit(error.exit_code) from None
     except (RuntimeError, ValueError) as error:
-        sys.exit(str(error))
+        node.get_logger().error(str(error))
+        raise SystemExit(1) from None
     finally:
         executor.shutdown()
         thread.join()

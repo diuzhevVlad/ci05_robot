@@ -16,7 +16,7 @@ from moveit_msgs.srv import ApplyPlanningScene, GetMotionPlan, GetMotionSequence
 from sensor_msgs.msg import JointState
 from shape_msgs.msg import SolidPrimitive
 
-from .planning import JOINTS, Planner
+from .planning import JOINTS, JOINT_SPEED, TCP_SPEED, Planner
 from .detection import CUBE
 from .table_camera import TABLE_SIZE, edge_clearances, table_bounds
 
@@ -87,6 +87,10 @@ def pose_msg(xyz, rotation):
     return pose
 
 
+def blend_radius(before, corner, after):
+    return min(.008, .35 * np.linalg.norm(corner - before), .35 * np.linalg.norm(after - corner))
+
+
 def check_tabletop_travel(path, tcp_positions, requested_length):
     # Evaluate the angles the controller actually follows, including reversals.
     travel = np.abs(np.diff(path, axis=0)).sum(axis=0)
@@ -122,6 +126,22 @@ class PilzPlanner(Planner):
     def check_pose(self, q, frames, jac, table, tcp_margin=0.):
         self.check_footprint(frames['gripper_tcp'][:2, 3], tcp_margin)
         super().check_pose(q, frames, jac, table, tcp_margin)
+
+    def placed_cube_center(self):
+        query = GetPlanningScene.Request()
+        query.components.components = PlanningSceneComponents.WORLD_OBJECT_GEOMETRY
+        scene = call(self.client, GetPlanningScene, 'get_planning_scene', query).scene
+        for obj in scene.world.collision_objects:
+            if obj.id == 'ci05_episode_cube' and obj.header.frame_id == 'base_link' and obj.primitive_poses:
+                # MoveIt may normalize the object pose and express primitives relative to it.
+                p, r = obj.pose.position, obj.pose.orientation
+                offset = obj.primitive_poses[0].position
+                xyz = np.array([offset.x, offset.y, offset.z])
+                quat = np.array([r.x, r.y, r.z, r.w])
+                if np.linalg.norm(quat) > 0:
+                    xyz = Rotation.from_quat(quat).apply(xyz)
+                return xyz + [p.x, p.y, p.z]
+        return None
 
     def clear_previous_cube(self):
         query = GetPlanningScene.Request()
@@ -181,8 +201,12 @@ class PilzPlanner(Planner):
         times = np.array([pt.time_from_start.sec + pt.time_from_start.nanosec * 1e-9 for pt in plan.points])
         return path, times
 
+    def timed_motion(self, kind, q, xyz, orientation, table, opening):
+        path, times = self.motion(kind, q, xyz, orientation, table, opening)
+        return self.cartesian_trajectory(path, JOINT_SPEED, TCP_SPEED, table, opening, times)
+
     def line(self, q, xyz, orientation, table, opening):
-        return self.motion('LIN', q, xyz, orientation, table, opening)
+        return self.timed_motion('LIN', q, xyz, orientation, table, opening)
 
     def sequence_result(self, request, q, goal, orientation, table, opening, length):
         result = call(self.client, GetMotionSequence, 'plan_sequence_path', request).response
@@ -226,8 +250,7 @@ class PilzPlanner(Planner):
             item = motion_request(state, pose_msg(pose[:3, 3], pose[:3, :3]), kind)
             radius = 0.
             if i < len(kinds):
-                radius = min(.008, .35 * np.linalg.norm(pose[:3, 3] - poses[i-1][:3, 3]),
-                             .35 * np.linalg.norm(pose[:3, 3] - poses[i+1][:3, 3]))
+                radius = blend_radius(poses[i-1][:3, 3], pose[:3, 3], poses[i+1][:3, 3])
             elif home is not None and not linear:
                 item.goal_constraints = [Constraints(joint_constraints=[
                     JointConstraint(joint_name=name, position=float(value), tolerance_above=.0001,
@@ -242,7 +265,7 @@ class PilzPlanner(Planner):
 
     def ptp(self, q, xyz, orientation, table, opening):
         try:
-            return self.motion('PTP', q, xyz, orientation, table, opening)
+            return self.timed_motion('PTP', q, xyz, orientation, table, opening)
         except ValueError as error:
             self.client.get_logger().warning(f'PTP rejected: {error}. Trying LIN to the same pose.')
         return self.line(q, xyz, orientation, table, opening)
@@ -271,8 +294,9 @@ class PilzPlanner(Planner):
                 if bottom < height - .0002:
                     raise ValueError('Insufficient cube clearance')
 
-    def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening, knot_times=None):
-        q, times, v, a = super().cartesian_trajectory(path, joint_speed, tcp_speed, table, opening, knot_times)
+    def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening, knot_times=None, *, neutral_carry=False):
+        q, times, v, a = super().cartesian_trajectory(path, joint_speed, tcp_speed, table, opening, knot_times,
+                                                    neutral_carry=neutral_carry)
         self.validate_motion((q, times, v, a), opening)
         return q, times, v, a
 
@@ -281,16 +305,19 @@ class PilzPlanner(Planner):
         curve = BPoly.from_derivatives(times, np.stack((q, v, a), axis=1))
         if not self.validity.wait_for_service(timeout_sec=8.):
             raise RuntimeError('Unavailable service: check_state_validity')
-        samples = curve(np.linspace(0., times[-1], int(np.ceil(times[-1] / .04)) + 1))
+        sample_times = np.linspace(0., times[-1], int(np.ceil(times[-1] / .04)) + 1)
         with SingleThreadedExecutor() as executor:
             executor.add_node(self.client)
-            for batch in batched(samples, 8):
+            for batch in batched(sample_times, 8):
                 pending = [self.validity.call_async(GetStateValidity.Request(
-                    group_name='arm', robot_state=self.state(joints, opening))) for joints in batch]
+                    group_name='arm', robot_state=self.state(joints, opening))) for joints in curve(list(batch))]
                 deadline = time.monotonic() + 15.
-                for future in pending:
+                for stamp, future in zip(batch, pending):
                     executor.spin_until_future_complete(future, timeout_sec=max(0., deadline - time.monotonic()))
                     if not future.done():
                         raise RuntimeError('State validity check timed out')
-                    if not future.result().valid:
-                        raise ValueError('Smoothed motion is in collision')
+                    result = future.result()
+                    if not result.valid:
+                        pairs = sorted({f'{c.contact_body_1} / {c.contact_body_2}' for c in result.contacts})
+                        detail = ', '.join(pairs) or 'no contact pair reported'
+                        raise ValueError(f'MoveIt rejected smoothed motion at t={stamp:.3f}s: {detail}')

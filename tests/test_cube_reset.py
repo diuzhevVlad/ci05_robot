@@ -25,7 +25,7 @@ class CubeResetTest(unittest.TestCase):
         for _ in range(300):
             xy, yaw = sample_reset_pose(rng, cube, dict(low=low, high=high))
             self.assertTrue(np.all(low <= xy) and np.all(xy <= high))
-            self.assertTrue(.15 <= np.linalg.norm(xy - cube[:2]) <= .45)
+            self.assertTrue(.15 <= np.linalg.norm(xy - cube[:2]) <= .30)
             self.assertLessEqual(abs(yaw), math.pi / 4)
         with self.assertRaises(ValueError):
             sample_reset_pose(rng, cube, dict(low=cube[:2] - .02, high=cube[:2] + .02))
@@ -83,9 +83,9 @@ class CubeResetTest(unittest.TestCase):
             xy, _ = sample_reset_pose(rng, cube, workspace)
             self.assertTrue(np.all(abs(axes.T @ (xy - center)) <= [.56, .26]))
             distance = np.linalg.norm(xy - cube[:2])
-            self.assertTrue(.15 <= distance <= .45)
+            self.assertTrue(.15 <= distance <= .30)
             farthest = max(farthest, distance)
-        self.assertGreater(farthest, .44)
+        self.assertGreater(farthest, .29)
 
     def test_transfer_rotates_an_off_center_grasp(self):
         src = Path(__file__).resolve().parents[1] / 'src'

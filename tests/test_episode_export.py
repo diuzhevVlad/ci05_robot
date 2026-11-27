@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from rclpy.serialization import serialize_message
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String, UInt16
 import yaml
 from scipy.spatial.transform import Rotation
@@ -47,6 +47,19 @@ class ExportTest(unittest.TestCase):
             image = Image(width=2, height=1, encoding='rgb8', step=6, data=[255, 0, 0] * 2)
             image.header.stamp.sec = 1
             write(RGB, image, 10)
+            arm = JointState(name=[f'joint{i}' for i in range(6, 0, -1)],
+                             position=[.6, .5, .4, .3, .2, .1])
+            arm.header.stamp.sec = 1
+            write('/arm/joint_states', arm, 5)
+            arm.header.stamp.nanosec = 115_000_000
+            arm.position = [.7, .6, .5, .4, .3, .2]
+            write('/arm/joint_states', arm, 121)
+            jaw = JointState(name=['gripper_joint'], position=[1.])
+            jaw.header.stamp.sec = 1
+            write('/gripper/joint_states', jaw, 10)
+            jaw.header.stamp.nanosec = 210_000_000
+            jaw.position = [.41]
+            write('/gripper/joint_states', jaw, 220)
             event('start', 20)
             q = np.array([2.47, -1.34, 1.61, -1.84, -1.57, .12])
             first = planner.frames(q)[0]['gripper_tcp']
@@ -66,6 +79,7 @@ class ExportTest(unittest.TestCase):
             event('grasp', 600)
             if continuous:
                 event('carry_start', 650)
+                event('planned_turn_offset_ns 50000000', 640)
             else:
                 event('target_visible', 1000)
             write('/ctag2f90_driver/command', UInt16(data=0), 1450)
@@ -75,13 +89,22 @@ class ExportTest(unittest.TestCase):
             event('result success', 1600)
             image.header.stamp.nanosec = 110_000_000
             write(RGB, image, 130)
-            image.header.stamp.sec = 3
-            write(RGB, image, 2010)
             writer.writer.close()
             metadata = export(path, dest)
             self.assertEqual(metadata['result'], 'success')
+            if continuous:
+                self.assertEqual(metadata['turn_observation'], dict(row=7, image='1130000000.png', valid=False))
+            else:
+                self.assertNotIn('turn_observation', metadata)
             data = np.load(dest / 'steps.npz')
             np.testing.assert_array_equal(data['receipt_ns'][:3], [1010000000, 1010000000, 1130000000])
+            np.testing.assert_allclose(data['joint_position'][:3, 0], [.1, .1, .2])
+            np.testing.assert_allclose(data['joint_position'][0], [.1, .2, .3, .4, .5, .6])
+            np.testing.assert_array_equal(data['joint_receipt_ns'][:3], [1005000000, 1005000000, 1121000000])
+            np.testing.assert_array_equal(data['joint_stamp_ns'][:3], [1000000000, 1000000000, 1115000000])
+            np.testing.assert_allclose(data['gripper_position'][:3, 0], [1., 1., .41])
+            self.assertFalse(data['joint_valid'][3])
+            self.assertTrue(data['gripper_valid'][3])
             self.assertFalse(data['valid'][-1])
             self.assertEqual(data['action'][5, 6], 1.)
             self.assertEqual(data['action'][-1, 6], 0.)
@@ -92,4 +115,5 @@ class ExportTest(unittest.TestCase):
                 step[:3, :3] = Rotation.from_rotvec(action[3:6]).as_matrix()
                 pose = pose @ step
             np.testing.assert_allclose(pose, planner.frames(q)[0]['gripper_tcp'], atol=1e-7)
-            np.testing.assert_array_equal(cv2.imread(str(dest / 'inspection.png'))[0, 0], [0, 0, 255])
+            self.assertEqual({p.name for p in dest.glob('*.png')}, {f'{r}.png' for r in data['receipt_ns']})
+            np.testing.assert_array_equal(cv2.imread(str(dest / '1010000000.png'))[0, 0], [0, 0, 255])

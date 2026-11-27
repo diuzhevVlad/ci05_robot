@@ -25,7 +25,7 @@ class GripperNode(Node):
         super().__init__('ctag2f90_driver')
         defaults = dict(port='/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0',
                         slave_id=1, baudrate=115200, serial_timeout=.3, state_timeout=.5, poll_rate=10.,
-                        use_mock_hardware=False, enable_motion=False, allow_retarget=False, speed_percent=10,
+                        use_mock_hardware=False, enable_motion=False, allow_retarget=False, speed_percent=100,
                         torque_percent=20, motion_timeout=15., joint_name='gripper_joint')
         for name, value in defaults.items():
             self.declare_parameter(name, value, ParameterDescriptor(read_only=True))

@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from ruckig import InputParameter, Ruckig, Trajectory
 from scipy.interpolate import BPoly, make_interp_spline
+from scipy.optimize import least_squares
 
 JOINTS = [f'joint{i}' for i in range(1, 7)]
 
@@ -19,7 +20,7 @@ JOINT_ACCEL = np.deg2rad(25.)
 JOINT_JERK = np.deg2rad(120.)
 
 
-AUXILIARY_PLAYBACK_RATE = 3.0
+AUXILIARY_PLAYBACK_RATE = 4.0
 
 
 def scale_timing(trajectory, rate):
@@ -39,6 +40,19 @@ def auxiliary_timing(trajectory):
     if peak_jerk * rate**3 > 8 * JOINT_JERK:
         rate = np.cbrt(8 * JOINT_JERK / peak_jerk)
     return scale_timing(trajectory, rate)
+
+
+def neutral_wrist_pose(planner, seed, xyz, tool_axis, offset=None):
+    """Solve a tool point and axis with joint6 fixed to zero."""
+    def residual(arm):
+        pose = planner.frames(np.r_[arm, 0.])[0]['gripper_tcp']
+        point = pose[:3, 3] if offset is None else pose[:3, 3] + pose[:3, :3] @ offset
+        return np.r_[point - xyz, pose[:3, 2] - tool_axis]
+
+    solution = least_squares(residual, seed[:-1], bounds=(planner.lower[:-1], planner.upper[:-1]))
+    if np.linalg.norm(solution.fun[:3]) > .0002 or np.linalg.norm(solution.fun[3:]) > .001:
+        raise ValueError('No reachable neutral wrist pose')
+    return planner.frames(np.r_[solution.x, 0.])[0]['gripper_tcp']
 
 
 def motion_profile(distance, speed, acceleration, jerk):
@@ -139,7 +153,7 @@ class Planner:
         jacobian = np.vstack((np.cross(axes, tcp[:3, 3] - pivots).T, np.array(axes).T))
         return frames, jacobian
 
-    def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening, knot_times=None):
+    def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening, knot_times=None, *, neutral_carry=False):
         """Time a Cartesian IK path and bound the quintic interpolation sent to ROS."""
         if not all(np.isfinite(v) and v > 0 for v in (joint_speed, tcp_speed)):
             raise ValueError('Speed limits must be finite and positive')
@@ -164,6 +178,19 @@ class Planner:
         spline = make_interp_spline(times, path, k=5, bc_type=(rest, rest))
         velocity, acceleration = spline(times, 1), spline(times, 2)
         velocity[[0, -1]] = acceleration[[0, -1]] = 0.
+        if neutral_carry:
+            if abs(path[-1, -1]) > .003:
+                raise ValueError('Placement IK missed the neutral wrist release pose')
+            # Finish unwinding on a vertical-lift knot before the rounded corner.
+            xy = np.array([self.frames(q)[0]['gripper_tcp'][:2, 3] for q in path])
+            departing = np.flatnonzero(np.linalg.norm(xy - xy[0], axis=1) > .0003)
+            if not len(departing) or departing[0] < 2:
+                raise ValueError('No vertical lift interval for neutral wrist carry')
+            end = max(1, departing[0] - 2)
+            wrist = BPoly.from_derivatives([0., times[end]], [[path[0, -1], 0., 0.], [0., 0., 0.]])
+            for order, values in enumerate((path, velocity, acceleration)):
+                values[:end, -1] = wrist(times[:end], nu=order)
+                values[end:, -1] = 0.
         # The driver reconstructs these same quintics from q, dq and ddq.
         curve = BPoly.from_derivatives(times, np.stack((path, velocity, acceleration), axis=1))
         dq = curve.derivative().c

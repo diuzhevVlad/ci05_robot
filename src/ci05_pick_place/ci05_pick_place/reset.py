@@ -12,10 +12,11 @@ from rclpy.utilities import remove_ros_args
 from .detection import CUBE
 from .episode import UnreachableDestination, survey, transfer
 from .node import run_node
-from .table_camera import DEPTH, TABLE_SIZE, TableCamera, table_workspace, workspace_file
+from .table_camera import DEPTH, TABLE_SIZE, TableCamera, table_bounds, table_workspace, workspace_file
 
 
 EDGE_MARGIN = .05  # cube center to table edge, including calibration uncertainty
+MAX_RESET_DISTANCE = .30  # displacement in the table plane (m)
 
 
 def teach(node):
@@ -44,30 +45,41 @@ def sample_reset_pose(rng, cube, workspace):
         origin, axes = np.zeros(2), np.eye(2)
         low, high = workspace['low'], workspace['high']
     current = axes.T @ (cube[:2] - origin)
-    lo = np.maximum(low, current - .45)
-    hi = np.minimum(high, current + .45)
+    lo = np.maximum(low, current - MAX_RESET_DISTANCE)
+    hi = np.minimum(high, current + MAX_RESET_DISTANCE)
     if np.all(lo < hi):
         for _ in range(512):
             xy = rng.uniform(lo, hi)
-            if .15 <= np.linalg.norm(xy - current) <= .45:
+            if .15 <= np.linalg.norm(xy - current) <= MAX_RESET_DISTANCE:
                 return origin + axes @ xy, rng.uniform(-math.pi / 4, math.pi / 4)
     raise ValueError('No reset pose inside the workspace')
 
 
-def reset(node):
+def reset(node, next_start=False):
     home = node.joints()
+    paper = node.fresh('/ci05_vision/target')
+    known_paper = node.pose(paper, 'target')[0] if paper else None
     cube, yaw, _, orient, _ = survey(node, home, paper=False)
     rng = np.random.default_rng()
+    _, _, _, axes = table_bounds(node.planner.workspace)
     # Retry destination planning only, before any transfer commands have been sent.
     for attempt in range(24):
         xy, angle = sample_reset_pose(rng, cube, node.planner.workspace)
-        target = np.r_[xy, cube[2] - CUBE / 2]
+        along, across = 1000 * (axes @ (xy - cube[:2]))
+        candidate = f'Reset candidate {attempt + 1}/24 (table displacement: long {along:+.0f}, short {across:+.0f} mm)'
+        # The sampled destination has no local surface measurement.
+        target = np.r_[xy, max(node.planner.workspace['table_z'], cube[2] - CUBE / 2)]
         try:
-            transfer(node, cube, yaw, target, orient, angle)
-            return
-        except UnreachableDestination:
+            start = transfer(node, cube, yaw, target, orient, angle, known_paper=known_paper)
+        except UnreachableDestination as error:
+            node.get_logger().info(f'{candidate} rejected: {error}')
             if attempt == 23:
                 raise
+            continue
+        node.get_logger().info(f'{candidate} executed')
+        if next_start:
+            node.move('Start', *start, table=node.planner.workspace['table_z'], opening=1.)
+        return
 
 
 def main():
@@ -75,5 +87,6 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--teach', action='store_true', help='Calibrate from the target at the far-left corner')
     mode.add_argument('-y', action='store_true', help='Run all steps without confirmation')
+    parser.add_argument('--next-start', action='store_true', help='Continue to the prevalidated recording view')
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
-    run_node(teach if args.teach else reset, args.y, 'reset_cube', planned=not args.teach)
+    run_node(teach if args.teach else lambda node: reset(node, args.next_start), args.y, 'reset_cube', planned=not args.teach)

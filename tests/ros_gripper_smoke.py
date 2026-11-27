@@ -89,6 +89,9 @@ def main():
                 wait(lambda: latest['raw'] == target and latest['diag'].message in ['idle', 'position_reached'])
                 wait(lambda: abs(latest['joints'].position[0] - (1 - target / 9000)) < 1e-8)
                 assert latest['diag'].level == DiagnosticStatus.OK
+                fields = {v.key: v.value for v in latest['diag'].values}
+                assert fields['command_speed_percent'] == '100'
+                assert fields['command_torque_percent'] == '20'
             print('PASS: standalone description, disabled/range rejection, mock close/open, raw and joint feedback')
         except BaseException:
             log.seek(0)

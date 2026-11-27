@@ -1,4 +1,4 @@
-"""Export one completed MCAP demonstration as causal RGB observations and local TCP actions."""
+"""Export causal RGB and measured joint observations alongside local TCP actions."""
 import argparse
 from bisect import bisect_right
 import json
@@ -14,9 +14,13 @@ from scipy.interpolate import BPoly
 from scipy.spatial.transform import Rotation
 
 from .planning import JOINTS, Planner
-from .recording import COMMANDS, DRIVER, STREAMS
+from .recording import COMMANDS, DRIVER, MAX_FRAME_AGE_MS, STREAMS, TRAINING_HZ
 
 RGB = '/camera/d405/color/image_raw'
+JOINT_STREAMS = {
+    '/arm/joint_states': ('joint', JOINTS),
+    '/gripper/joint_states': ('gripper', ['gripper_joint']),
+}
 
 
 def messages(path, topics):
@@ -38,16 +42,40 @@ def cartesian_actions(poses, grips):
     return np.column_stack((relative[:, :3, 3], Rotation.from_matrix(relative[:, :3, :3]).as_rotvec(), grips))
 
 
-def export(path, dest, hz=10, max_age_ms=150):
+def causal_samples(samples, times, max_age_ms, stream):
+    samples.sort(key=lambda sample: sample[0])
+    receipts = np.array([s[0] for s in samples], dtype=np.int64)
+    captures = np.array([s[1] for s in samples], dtype=np.int64)
+    idx = np.searchsorted(receipts, times, side='right') - 1
+    if np.any(idx < 0):
+        raise ValueError(f'Missing initial {stream} observation')
+    age = times - captures[idx]
+    return idx, receipts[idx], captures[idx], (age >= 0) & (age <= max_age_ms * 1e6)
+
+
+def export(path, dest, hz=TRAINING_HZ, max_age_ms=MAX_FRAME_AGE_MS):
     if dest.exists() or path.name.endswith('.partial'):
         raise ValueError('Require a complete recording and a new output directory')
     if not (0 < hz <= 1000 and np.isfinite(max_age_ms) and max_age_ms > 0):
         raise ValueError('Invalid rate or maximum frame age')
     events, starts, trajectories, commands, frames = {}, {}, {}, [], []
+    joint_samples = {topic: [] for topic in JOINT_STREAMS}
     goal = description = result = None
-    for topic, msg, receipt in messages(path, set(COMMANDS) | {RGB, '/iimt_ros2_driver/trajectory_timing'}):
+    turn_offset_ns = None
+    topics = set(COMMANDS) | set(JOINT_STREAMS) | {RGB, '/iimt_ros2_driver/trajectory_timing'}
+    for topic, msg, receipt in messages(path, topics):
         if topic == RGB:
             frames.append((receipt, nanos(msg.header.stamp)))
+        elif topic in JOINT_STREAMS:
+            _, names = JOINT_STREAMS[topic]
+            available = set(msg.name)
+            if (len(msg.name) != len(msg.position) or len(available) != len(msg.name)
+                    or not available.issuperset(names)):
+                raise ValueError(f'Invalid named joint positions on {topic}')
+            position = [msg.position[msg.name.index(name)] for name in names]
+            if not np.isfinite(position).all():
+                raise ValueError(f'Nonfinite joint position on {topic}')
+            joint_samples[topic].append((receipt, nanos(msg.header.stamp), position))
         elif topic == '/robot_description':
             description = msg.data
         elif topic.endswith('/event'):
@@ -56,6 +84,8 @@ def export(path, dest, hz=10, max_age_ms=150):
                 goal = value
             elif kind == 'result':
                 result = value
+            elif kind == 'planned_turn_offset_ns':
+                turn_offset_ns = int(value)
             else:
                 events[kind] = receipt
         elif topic.endswith('/trajectory_timing'):
@@ -101,37 +131,41 @@ def export(path, dest, hz=10, max_age_ms=150):
         poses.append(planner.frames(q)[0]['gripper_tcp'])
     grip = (grid[1:] >= commands[0][0]) & (grid[1:] < commands[1][0])
     actions = cartesian_actions(np.asarray(poses), grip).astype(np.float32)
-    frames.sort()
-    receipts = np.array([r for r, _ in frames], dtype=np.int64)
-    captures = np.array([c for _, c in frames], dtype=np.int64)
-    idx = np.searchsorted(receipts, grid[:-1], side='right') - 1
-    if not len(frames) or np.any(idx < 0):
-        raise ValueError('Missing initial RGB observation')
-    ages = grid[:-1] - captures[idx]
-    valid = (ages >= 0) & (ages <= max_age_ms * 1e6)
+    _, receipts, captures, valid = causal_samples(frames, grid[:-1], max_age_ms, 'RGB')
+    observations = {}
+    for topic, samples in joint_samples.items():
+        prefix, _ = JOINT_STREAMS[topic]
+        idx, received, measured, fresh = causal_samples(samples, grid[:-1], max_age_ms, topic)
+        observations[f'{prefix}_position'] = np.asarray([s[2] for s in samples], dtype=np.float32)[idx]
+        observations[f'{prefix}_receipt_ns'] = received
+        observations[f'{prefix}_stamp_ns'] = measured
+        observations[f'{prefix}_valid'] = fresh
     dest.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dest.parent) as tmp:
         root = Path(tmp) / 'episode'
         root.mkdir()
-        selected = set(receipts[idx].tolist())
+        selected = set(receipts.tolist())
         bridge = CvBridge()
-        last = None
         for _, msg, receipt in messages(path, [RGB]):
             if receipt in selected:
                 image = bridge.imgmsg_to_cv2(msg, 'bgr8')
                 if not cv2.imwrite(str(root / f'{receipt}.png'), image):
                     raise OSError('Could not write RGB frame')
                 selected.remove(receipt)
-            if nanos(msg.header.stamp) >= events['inspection']:
-                last = msg
-        if selected or last is None:
-            raise ValueError('Missing RGB data or inspection frame')
-        if not cv2.imwrite(str(root / 'inspection.png'), bridge.imgmsg_to_cv2(last, 'bgr8')):
-            raise OSError('Could not write inspection frame')
-        np.savez(root / 'steps.npz', time_ns=grid[:-1], receipt_ns=receipts[idx], capture_ns=captures[idx],
-                 valid=valid, action=actions)
+                if not selected:
+                    break
+        if selected:
+            raise ValueError('Missing selected RGB frames')
+        np.savez(root / 'steps.npz', time_ns=grid[:-1], receipt_ns=receipts, capture_ns=captures,
+                 valid=valid, action=actions, **observations)
         metadata = dict(task='Place the cube on the target', result=result, fps=hz, max_age_ms=max_age_ms,
                         events_ns=events, rows=len(actions), stale_rows=int((~valid).sum()))
+        if turn_offset_ns is not None:
+            start, duration, _ = segments[1]
+            row = int(np.searchsorted(grid, start + turn_offset_ns, side='right') - 1)
+            if not continuous or not 0 <= turn_offset_ns <= round(duration * 1e9) or not 0 <= row < len(actions):
+                raise ValueError('Planned carry turn outside the recorded trajectory')
+            metadata['turn_observation'] = dict(row=row, image=f'{receipts[row]}.png', valid=bool(valid[row]))
         (root / 'episode.json').write_text(json.dumps(metadata, indent=2))
         root.rename(dest)
     return metadata
@@ -141,8 +175,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('recording', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--hz', type=int, default=10)
-    parser.add_argument('--max-age-ms', type=float, default=150)
+    parser.add_argument('--hz', type=int, default=TRAINING_HZ)
+    parser.add_argument('--max-age-ms', type=float, default=MAX_FRAME_AGE_MS)
     args = parser.parse_args()
     try:
         print(json.dumps(export(args.recording, args.output, args.hz, args.max_age_ms)))

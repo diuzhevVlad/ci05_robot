@@ -16,6 +16,9 @@ from .node import wait
 from .table_camera import INFO
 
 
+TRAINING_HZ = 10
+MAX_FRAME_AGE_MS = 150
+
 STREAMS = {
     '/camera/d405/color/image_raw': Image, INFO: CameraInfo,
     '/arm/joint_states': JointState, '/gripper/joint_states': JointState, '/ctag2f90_driver/diagnostics': DiagnosticArray,

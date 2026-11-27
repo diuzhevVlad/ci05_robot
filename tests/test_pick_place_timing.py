@@ -10,13 +10,92 @@ import yaml
 from scipy.interpolate import BPoly
 from moveit_msgs.msg import RobotState
 
+from ci05_pick_place.views import view_coverage
 from ci05_pick_place.reset import reset
-from ci05_pick_place.node import PickPlace
-from ci05_pick_place.episode import DEMO_PLAYBACK_RATE, demonstrate, survey
+from ci05_pick_place.node import PickPlace, PickupPlanRejected, UnobservableCarry
+from ci05_pick_place.episode import DEMO_PLAYBACK_RATE, at, demonstrate, lift_to_target, survey, visible_turn_time
 
 from ci05_manipulator.model import assemble
 from ci05_pick_place.pilz import PilzPlanner, check_tabletop_travel
 from ci05_pick_place.planning import JOINT_SPEED, TCP_SPEED, Planner, auxiliary_timing, scale_timing
+
+
+class CarryViewTest(unittest.TestCase):
+    def setUp(self):
+        self.node = Mock()
+        self.node.planner.frames.side_effect = lambda q, opening=1.: (
+            {'gripper_tcp': at(q[:3], np.eye(3))}, None)
+        self.node.planner.geometry = {}
+        self.node.planner.workspace = dict(center=[.4, .15], yaw=0.)
+        self.node.planner.lower, self.node.planner.upper = -np.ones(6)*3., np.ones(6)*3.
+        mount = at([.03, 0., .06], np.diag([1., -1., -1.]))
+        k = np.array([[500., 0., 320.], [0., 500., 240.], [0., 0., 1.]])
+        self.node.wrist_model = mount, (k, np.zeros(5), 640, 480)
+        self.grasp = at([.4, .1, .027], np.eye(3))
+
+    def test_blended_retreat_reveals_a_target_behind_the_gripper(self):
+        def prepare(start, steps, opening, *, neutral_carry):
+            self.assertTrue(neutral_carry)
+            q = np.zeros((1 + len(steps), 6))
+            q[0, :3] = start[:3]
+            for row, (kind, waypoint) in zip(q[1:], steps):
+                self.assertEqual(kind, 'LIN')
+                row[:3] = waypoint[:3, 3]
+            np.testing.assert_allclose(q[1, :2], q[0, :2])
+            return q, np.arange(len(q), dtype=float), np.zeros_like(q), np.zeros_like(q)
+
+        def path(distance):
+            cube = self.grasp[:3, 3] - [0., 0., .007]
+            target = cube + [0., -distance, -.02]
+            approach = [('LIN', at(target + [0., 0., .10], np.eye(3)))]
+            motion, turn = lift_to_target(self.node, prepare, np.r_[self.grasp[:3, 3], 0., 0., 0.],
+                                          self.grasp, cube, 0., target, 0., 0., .375, approach)
+            self.assertGreaterEqual(turn, .25)
+            return motion[0]
+
+        near = path(.03)
+        self.assertAlmostEqual(near[1, 2], self.grasp[2, 3] + .04)
+        far = path(.17)
+        # At a fixed XY the paper is below the usable wrist image even at maximum lift.
+        camera = at(self.grasp[:3, 3] + [0., 0., .273], np.eye(3)) @ self.node.wrist_model[0]
+        nearest_corner = self.grasp[:3, 3] + [0., -.17 + .045, -.027]
+        self.assertEqual(view_coverage(camera, nearest_corner[None], *self.node.wrist_model[1]), 0.)
+        self.assertEqual(len(far), 4)
+        self.assertLess(far[2, 1], far[1, 1] - .04)
+        self.assertGreater(far[2, 2], far[1, 2])
+        with self.assertRaises(UnobservableCarry):
+            path(.65)
+
+    def test_visibility_is_required_before_target_turn_but_not_before_backoff(self):
+        q = np.zeros((4, 6))
+        q[:, :3] = self.grasp[:3, 3] + [[0., 0., 0.], [0., 0., .06], [0., -.10, .16], [.12, -.02, .10]]
+        v = np.zeros_like(q)
+        v[1, 2] = .04
+        motion = q, np.arange(4.), v, np.zeros_like(q)
+        def turn(visible):
+            return visible_turn_time(self.node.planner, motion, .375, q[2, :3], .008, visible)
+        early = turn(lambda frames: frames['gripper_tcp'][1, 3] < self.grasp[1, 3] - .01)
+        self.assertGreater(early, 1.)
+        self.assertLess(early, 2.)
+        self.assertIsNone(turn(lambda frames: frames['gripper_tcp'][1, 3] < self.grasp[1, 3] - .094))
+
+    def test_commanded_wrist_is_zero_through_transfer_and_release(self):
+        planner = self.node.planner
+        planner.frames.side_effect = lambda q, opening=1.: ({'gripper_tcp': at(q[:3], np.eye(3))}, np.eye(6))
+        planner.tcp_reach = 1.
+        q = np.zeros((7, 6))
+        q[:, 2] = [0., .02, .04, .06, .08, .08, .04]
+        q[4:, 0] = [.01, .08, .12]
+        q[:, -1] = [-.35, -.20, -.05, .01, -.04, -.06, 0.]
+        path, t, v, a = Planner.cartesian_trajectory(planner, q, .3, .18, 0., .4, np.arange(7.),
+                                                     neutral_carry=True)
+        curve = BPoly.from_derivatives(t, np.stack((path, v, a), axis=1))
+        self.assertAlmostEqual(path[0, -1], -.35)
+        for order in (0, 1, 2):
+            np.testing.assert_allclose(curve(np.linspace(t[3], t[-1], 100), nu=order)[:, -1], 0., atol=1e-12)
+        q[-1, -1] = .5
+        with self.assertRaisesRegex(ValueError, 'release pose'):
+            Planner.cartesian_trajectory(planner, q, .3, .18, 0., .4, np.arange(7.), neutral_carry=True)
 
 
 class TabletopReplanTest(unittest.TestCase):
@@ -43,7 +122,7 @@ class TabletopReplanTest(unittest.TestCase):
         for c in p._route.call_args_list:
             self.assertIs(c.args[1], steps)
             self.assertIs(c.args[-1], q)
-        p.motion.side_effect = ValueError('long turn')
+        p.timed_motion.side_effect = ValueError('spline leaves table')
         p.line.side_effect = ValueError('collision')
         with self.assertRaisesRegex(ValueError, 'collision'):
             PilzPlanner.ptp(p, q, pose[:3, 3], pose[:3, :3], .01, .4)
@@ -100,7 +179,7 @@ class TcpSpeedTest(unittest.TestCase):
         base_duration = sum(planner.cartesian_trajectory(points, JOINT_SPEED, TCP_SPEED, table, .45, knots)[1][-1]
                             for points, knots in [(up, np.linspace(0., 9., len(up))),
                                                   (back, np.linspace(0., 8., len(back)))])
-        self.assertAlmostEqual(times[-1], base_duration / 3.)
+        self.assertAlmostEqual(times[-1], base_duration / 4.)
         self.assertTrue(np.all(np.diff(times) > 0))
         self.assertEqual(len(path), len(up) + len(back) - 1)
         np.testing.assert_allclose(path[len(up)-1], up[-1])
@@ -139,7 +218,7 @@ class TcpSpeedTest(unittest.TestCase):
         zeros = np.zeros_like(q)
         q, t, v, a = auxiliary_timing((q, np.array([0., .1]), zeros, zeros))
         curve = BPoly.from_derivatives(t, np.stack((q, v, a), axis=1))
-        self.assertGreater(t[-1], .1 / 3)
+        self.assertGreater(t[-1], .1 / 4)
         self.assertLess(np.max(abs(curve.derivative(2).c)), np.deg2rad(100))
         self.assertAlmostEqual(np.max(abs(curve.derivative(3).c)), np.deg2rad(960))
 
@@ -207,11 +286,12 @@ class TcpSpeedTest(unittest.TestCase):
     def test_reset_moves_directly_from_survey_to_pick_and_retracts(self):
         node = Mock()
         q = np.array([2.64, -.88, .91, -1.60, -1.57, -.13])
-        cube = np.array([.4, -.1, .02])
+        cube = np.array([.4, -.1, .0095])  # Depth puts the cube base 10.5 mm below the taught table.
         node.joints.return_value = q
         node.approach_center.return_value = cube
+        node.fresh.return_value = None
         node.settled_pose.return_value = cube, .1
-        node.opening.side_effect = [1., .375]
+        node.opening.side_effect = [1., .3701]
         p = node.planner
         p.workspace = dict(center=cube[:2], yaw=0., table_z=0.)
         p.frames.side_effect = self.planner.frames
@@ -220,26 +300,92 @@ class TcpSpeedTest(unittest.TestCase):
         path, times = np.stack([q, q]), np.array([0., 1.])
         p.route.return_value = path, times
         p.cartesian_trajectory.return_value = path, times, path * 0, path * 0
-        with patch('ci05_pick_place.episode.object_view') as view, patch('ci05_pick_place.episode.update_scene'):
+        p.line.return_value = path, times
+        with (patch('ci05_pick_place.episode.object_view') as view, patch('ci05_pick_place.episode.update_scene') as scene,
+              patch('ci05_pick_place.episode.observation_start') as overview):
+            # Planning the next view must finish before physical pickup.
+            def check_next_view(*args):
+                node.send_trajectory.assert_not_called()
+                scene.reset_mock()
+                if overview.call_count == 1:
+                    raise ValueError('No reachable view')
+            def recheck_carry(motion, opening):
+                scene.assert_called_once()
+                table = scene.call_args.args[1]
+                surface = table.primitive_poses[0].position.z + table.primitives[0].dimensions[2] / 2
+                self.assertAlmostEqual(surface, p.route.call_args.args[2])
+                self.assertAlmostEqual(opening, .3701)
+            overview.side_effect = check_next_view
+            p.validate_motion.side_effect = recheck_carry
             reset(node)
+        p.validate_motion.assert_called_once()
+        self.assertAlmostEqual(p.route.call_args_list[0].args[1][-1][1][2, 3], cube[2] + .007)
+        np.testing.assert_allclose(p.attach.call_args.args[1], cube)
+        self.assertAlmostEqual(p.place.call_args.args[0][2], .020)
+        self.assertEqual(overview.call_count, 2)
         self.assertEqual(view.call_count, 1)
         self.assertEqual([call.args[0] for call in node.move.call_args_list], ['View cube', 'Retract'])
         self.assertEqual([[kind for kind, _ in call.args[1]] for call in p.route.call_args_list],
-                         [['PTP', 'LIN'], ['LIN', 'PTP', 'LIN']])
+                         [['PTP', 'LIN'], ['LIN', 'PTP', 'LIN']] * 2)
         self.assertEqual(node.send_trajectory.call_count, 2)
+        for call in node.send_trajectory.call_args_list:
+            np.testing.assert_allclose(call.args[1], [0., .25])
+
+    def test_survey_does_not_open_loaded_jaws_on_restart(self):
+        node = Mock()
+        node.grip_state.return_value = None, dict(position='5669', torque_reached='1', position_reached='0')
+        with self.assertRaisesRegex(RuntimeError, 'contact before survey'):
+            PickPlace.grip(node, 'Open', 0, require_empty=True)
+        node.command.publish.assert_not_called()
+
+    def test_grasp_distinguishes_completed_closure_from_cube_contact(self):
+        for position, torque in ((5867, '0'), (5686, '1')):
+            with self.subTest(position=position):
+                node = Mock()
+                node.bag = None
+                initial = dict(position='0', position_reached='1', torque_reached='0')
+                end = dict(position=str(position), position_reached=str(int(torque == '0')), torque_reached=torque)
+                node.grip_state.side_effect = [(Mock(message='idle'), initial),
+                                               (Mock(message='moving'), initial),
+                                               (Mock(message='idle'), end)]
+                if torque == '0':
+                    with self.assertRaisesRegex(RuntimeError, 'No grip contact: requested=5900, measured=5867'):
+                        PickPlace.grip(node, 'Grasp', 5900)
+                else:
+                    PickPlace.grip(node, 'Grasp', 5900)
+                node.command.publish.assert_called_once()
+
+    def test_only_pickup_planning_rejection_requests_a_new_start(self):
+        node = Mock()
+        node.planner.workspace = {'table_z': 0.}
+        cube = np.array([.4, -.1, .02])
+        with patch('ci05_pick_place.episode.survey', return_value=(cube, 0., cube, np.eye(3), 0.)):
+            for failure, expected in ((ValueError('bad path'), PickupPlanRejected),
+                                      (RuntimeError('service timeout'), RuntimeError)):
+                node.planner.route.side_effect = failure
+                with self.assertRaises(expected) as error:
+                    demonstrate(node)
+                self.assertIs(type(error.exception), expected)
+        node.send_trajectory.assert_not_called()
+        node.grip.assert_not_called()
+        node.event.assert_not_called()
 
     def test_demonstration_finishes_at_release(self):
         node = Mock()
         q = np.array([2.64, -.88, .91, -1.60, -1.57, -.13])
         node.joints.return_value = q
         p = node.planner
-        p.workspace = {'table_z': 0.}
+        p.workspace = dict(table_z=0., center=[.4, .15], yaw=0.)
         p.frames.side_effect = self.planner.frames
         path = np.stack([q, q])
         times = np.array([0., 4.])
         p.route.side_effect = [(path, times)] * 3
         p.cartesian_trajectory.return_value = path, np.array([0., 1.]), path * 0, path * 0
-        cube, target = np.array([.6, -.3, .02]), np.array([.5, -.2, 0.])
+        p.lower, p.upper = self.planner.lower, self.planner.upper
+        view = self.planner.frames(q)[0]['gripper_tcp']
+        cube = view[:3, 3] - [0., 0., .007]
+        target = cube + [-.05, 0., -.02]
+        p.workspace['table_z'] = target[2]
         node.approach_center.return_value = cube
         node.fresh.return_value = None
         node.observation.return_value = cube, .55 + np.pi/2
@@ -249,24 +395,26 @@ class TcpSpeedTest(unittest.TestCase):
         node.grip_state.return_value = (None, {'position': 5625})
         p.state.return_value = RobotState()
         p.table_center, p.table_yaw = (0., 0.), 0.
-        view = self.planner.frames(q)[0]['gripper_tcp']
         with patch('ci05_pick_place.episode.survey', return_value=(
                 cube, .2, target, view[:3, :3], 0.)):
             node.wrist_model = np.eye(4), (np.eye(3), np.zeros(5), 640, 480)
             with (patch('ci05_pick_place.episode.update_scene'), patch('ci05_pick_place.episode.object_view'),
                   patch('ci05_pick_place.episode.view_coverage', return_value=1.),
-                  patch('ci05_pick_place.episode.unoccluded', return_value=True)):
+                  patch('ci05_pick_place.episode.visible_turn_time', return_value=.30)):
                 demonstrate(node)
         node.approach_center.assert_not_called()
         node.observation.assert_not_called()
         for call in p.cartesian_trajectory.call_args_list:
             np.testing.assert_array_equal(call.args[-1], [0., 2.])
         steps = p.route.call_args.args[1]
-        self.assertEqual([kind for kind, _ in steps], ['LIN'] * 4)
-        np.testing.assert_allclose(steps[1][1][:3, 3], [*p.table_center, .18])
+        self.assertEqual([kind for kind, _ in steps], ['LIN'] * 3)
+        np.testing.assert_allclose(steps[0][1][:3, 3], view[:3, 3] + [0., 0., .04])
         self.assertEqual(len(node.display.publish.call_args.args[0].trajectory), 2)
+        for call in node.send_trajectory.call_args_list:
+            np.testing.assert_allclose(call.args[1], [0., .5])
         self.assertEqual([c[0] for c in node.method_calls if c[0] in ('send_trajectory', 'grip')],
                          ['send_trajectory', 'grip', 'send_trajectory', 'grip'])
         self.assertEqual([call.args[0] for call in node.event.call_args_list],
-                         ['start', 'grasp', 'carry_start', 'release', 'task_end', 'inspection', 'result success'])
+                         ['start', 'grasp', 'planned_turn_offset_ns 300000000', 'carry_start', 'release',
+                          'task_end', 'inspection', 'result success'])
         self.assertEqual(node.move.call_args.args[0], 'Inspect placement')
