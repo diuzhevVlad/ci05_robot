@@ -50,11 +50,11 @@ class DriverErrorsTest(unittest.TestCase):
         return future.result()
 
     def run_case(
-        self, name, fixture, *, path_tolerance=3.0, target=0.1, start=0.0, cancel=False, smooth=False
+        self, name, fixture, *, path_tolerance=None, target=0.1, start=0.0, cancel=False, smooth=False
     ):
         namespace = f"/driver_error_test_{os.getpid()}_{name}"
         environment = os.environ.copy()
-        for key in ("STOP_FAIL", "CLEAR_FAIL", "SERVO_FAIL", "FOLLOW_COMMAND", "OSCILLATE"):
+        for key in ("STOP_FAIL", "CLEAR_FAIL", "SERVO_FAIL", "FOLLOW_COMMAND", "OSCILLATE", "DELAY_SERVO"):
             environment[f"IIMT_TEST_{key}"] = str(int(key in fixture))
         command = [EXECUTABLE, "--ros-args", "-r", f"__ns:={namespace}"]
         for key, value in {
@@ -67,11 +67,12 @@ class DriverErrorsTest(unittest.TestCase):
             "read_rate": "100.0",
             "state_timeout": "1.0",
             "max_lateness": "0.3",
-            "path_tolerance": path_tolerance,
             "goal_tolerance": "0.001",
-            "goal_time_tolerance": "0.2",
+            "goal_time_tolerance": "0.8" if "DELAY_SERVO" in fixture else "0.2",
         }.items():
             command.extend(["-p", f"{key}:={value}"])
+        if path_tolerance is not None:
+            command.extend(["-p", f"path_tolerance:={path_tolerance}"])
         node = rclpy.create_node("client", namespace=namespace)
         samples = []
         subscription = node.create_subscription(
@@ -258,6 +259,14 @@ class DriverErrorsTest(unittest.TestCase):
         self.assertEqual(response.result.error_code, 0)
         self.assertNotIn("stop_failure=", response.result.error_string)
         self.assertNotIn("physical stop is NOT confirmed", response.result.error_string)
+
+    def test_default_path_tolerates_lag_and_waits_for_endpoint(self):
+        # 0.33 s of fixture lag on a 0.30 rad/s ramp exceeds both former
+        # tracking thresholds (0.05 rad by default, 0.08 rad for reset).
+        response, output = self.run_case("lag", {"FOLLOW_COMMAND", "DELAY_SERVO"}, target=.24)
+        self.assertEqual(response.status, 4)
+        self.assertEqual(response.result.error_code, 0)
+        self.assertNotIn("fixture: stop", output)
 
     def test_motion_inside_goal_tolerance_does_not_succeed(self):
         response, log = self.run_case("oscillate", {"FOLLOW_COMMAND", "OSCILLATE"})

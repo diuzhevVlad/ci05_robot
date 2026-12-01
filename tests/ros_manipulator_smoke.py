@@ -53,8 +53,10 @@ def main():
             wait(lambda: 'state' in latest and 'description' in latest and command.get_subscription_count() == 1)
             expected = [f'joint{i}' for i in range(1, 7)] + ['gripper_joint']
             assert list(latest['state'].name) == expected
-            assert len(ET.fromstring(latest['description']).findall('link')) == 20
-            wait(lambda: 'gripper_left_pad_link' in tf and 'link6' in tf)
+            links = {link.get('name') for link in ET.fromstring(latest['description']).findall('link')}
+            camera_links = {'zed_left_raw_optical_frame', 'zed_left_rectified_optical_frame'}
+            assert camera_links <= links and len(links - camera_links) == 20
+            wait(lambda: {'gripper_left_pad_link', 'link6', *camera_links} <= tf.keys())
             assert client.wait_for_server(timeout_sec=5)
             q = list(latest['state'].position[:6])
             goal = FollowJointTrajectory.Goal()
@@ -76,7 +78,7 @@ def main():
             with tempfile.TemporaryDirectory() as directory:
                 path = export(Path(directory) / 'asset')
                 root = ET.parse(path).getroot()
-                assert len(root.findall('link')) == 20
+                assert {link.get('name') for link in root.findall('link')} == links
                 for mesh in root.findall('.//mesh'):
                     assert '://' not in mesh.get('filename')
                     assert (path.parent / mesh.get('filename')).is_file()

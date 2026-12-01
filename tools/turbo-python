@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -eu
+unset PYTHONPATH LD_LIBRARY_PATH PYTHONHOME PYTHONNOUSERSITE
+export HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2
+exec "${TURBO_PYTHON:-$HOME/miniconda3/envs/vla_course/bin/python}" "$@"

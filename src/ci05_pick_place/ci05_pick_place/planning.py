@@ -11,6 +11,9 @@ from ruckig import InputParameter, Ruckig, Trajectory
 from scipy.interpolate import BPoly, make_interp_spline
 from scipy.optimize import least_squares
 
+from .surface import as_surface
+from .motion_limits import MAX_TCP_SPEED
+
 JOINTS = [f'joint{i}' for i in range(1, 7)]
 
 
@@ -20,26 +23,12 @@ JOINT_ACCEL = np.deg2rad(25.)
 JOINT_JERK = np.deg2rad(120.)
 
 
-AUXILIARY_PLAYBACK_RATE = 4.0
+MAX_JOINT_JERK = 4**3 * JOINT_JERK
 
 
 def scale_timing(trajectory, rate):
     positions, times, velocities, accelerations = trajectory
     return positions, times / rate, velocities * rate, accelerations * rate**2
-
-
-def auxiliary_timing(trajectory):
-    positions, times, velocities, accelerations = trajectory
-    curve = BPoly.from_derivatives(times, np.stack((positions, velocities, accelerations), axis=1))
-    peak = np.max(abs(curve.derivative(2).c))
-    rate = AUXILIARY_PLAYBACK_RATE
-    # Use the same acceleration and jerk bounds as the 2x demonstration.
-    if peak * rate**2 > 4 * JOINT_ACCEL:
-        rate = np.sqrt(4 * JOINT_ACCEL / peak)
-    peak_jerk = np.max(abs(curve.derivative(3).c))
-    if peak_jerk * rate**3 > 8 * JOINT_JERK:
-        rate = np.cbrt(8 * JOINT_JERK / peak_jerk)
-    return scale_timing(trajectory, rate)
 
 
 def neutral_wrist_pose(planner, seed, xyz, tool_axis, offset=None):
@@ -103,6 +92,7 @@ def collision_vertices(collision):
 
 class Planner:
     def __init__(self, description):
+        self.execution_limits = None
         robot = ET.fromstring(description)
         self.joints = []
         self.limits = {}
@@ -197,23 +187,46 @@ class Planner:
         scale = max(1., np.max(abs(dq)) / joint_speed,
                     np.sqrt(np.max(abs(curve.derivative(2).c)) / JOINT_ACCEL),
                     np.cbrt(np.max(abs(curve.derivative(3).c)) / JOINT_JERK))
-        for i, dt in enumerate(np.diff(times)):
+        scale = max(scale, self.tcp_speed_bound(curve, opening, table) / tcp_speed)
+        return path, times * scale, velocity / scale, acceleration / scale**2
+
+    def tcp_speed_bound(self, curve, opening, table=None):
+        dq = curve.derivative().c
+        peak = 0.
+        for i, dt in enumerate(np.diff(curve.x)):
             # Bernstein controls bound the whole segment, including between IK knots.
             speed = np.max(np.sum(abs(dq[:, i]), axis=1))
             samples = max(1, int(np.ceil(dt * speed / .01)))
             # Max TCP travel from the nearest sample, including between samples.
             tcp_margin = self.tcp_reach * speed * dt / (2 * samples)
-            for q in curve(np.linspace(times[i], times[i+1], samples + 1)):
+            for q in curve(np.linspace(curve.x[i], curve.x[i+1], samples + 1)):
                 frames, jac = self.frames(q, opening)
-                self.check_pose(q, frames, jac, table, tcp_margin)
+                if table is not None:
+                    self.check_pose(q, frames, jac, table, tcp_margin)
                 tcp = np.linalg.norm(dq[:, i] @ jac[:3].T, axis=1).max()
                 bound = tcp + self.tcp_reach * speed**2 * dt / samples
-                scale = max(scale, bound / tcp_speed)
-        return path, times * scale, velocity / scale, acceleration / scale**2
+                peak = max(peak, bound)
+        return peak
 
-    def clearance(self, frames, table):
-        return min(np.min(points @ frames[name][2, :3]) + frames[name][2, 3] - table
-                   for name, points in self.geometry.items())
+    def execution_timing(self, trajectory):
+        """Fastest uniform playback of this checked path within the execution limits."""
+        q, times, v, a = trajectory
+        curve = BPoly.from_derivatives(times, np.stack((q, v, a), axis=1))
+        vmax, amax = self.execution_limits
+        stretch = max(np.max(abs(curve.derivative().c) / vmax),
+                      np.sqrt(np.max(abs(curve.derivative(2).c) / amax)),
+                      np.cbrt(np.max(abs(curve.derivative(3).c)) / MAX_JOINT_JERK),
+                      self.tcp_speed_bound(curve, 1.) / MAX_TCP_SPEED)
+        if stretch == 0.:
+            return trajectory
+        # Round inside the sampled driver's strict derivative limits.
+        return scale_timing(trajectory, (1. - 1e-8) / stretch)
+
+    def clearance(self, frames, table, links=None):
+        plane = as_surface(table)
+        return min(np.min(self.geometry[name] @ (plane.normal @ frames[name][:3, :3]))
+                   + plane.distance(frames[name][:3, 3])
+                   for name in (self.geometry if links is None else links))
 
     def check_pose(self, q, frames, jac, table, tcp_margin=0.):
         sigma = np.linalg.svd(np.vstack((jac[:3] / .4, jac[3:])), compute_uv=False)[-1]

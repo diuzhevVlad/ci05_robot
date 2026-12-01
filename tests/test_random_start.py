@@ -36,7 +36,7 @@ class RandomStartTest(unittest.TestCase):
         mount = np.array([[0, 1, 0, -.075], [-1, 0, 0, .01], [0, 0, 1, -.216], [0, 0, 0, 1.]])
         intrinsics = np.array([[392., 0, 315], [0, 392, 237], [0, 0, 1]]), np.zeros(5), 640, 480
         yaw = -2.16
-        workspace = dict(center=[.35, -.4], yaw=yaw, table_z=.01)
+        workspace = dict(center=[.35, -.4], yaw=yaw, table_plane=dict(origin_xy=[0., 0.], z_m=.01, slope_xy=[0., 0.]))
         axes = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]])
         grid = table_grid(workspace['center'], axes, TABLE_SIZE, .01)
         goals = []
@@ -50,15 +50,18 @@ class RandomStartTest(unittest.TestCase):
             return np.array([start, start + .1]), np.array([0., 1.])
 
         planner.ptp.side_effect = plan
-        for seed in (2, 13):
+        zed = (np.array([[477.2, 0., 314.1], [0., 477.2, 177.4], [0., 0., 1.]]),
+               np.zeros(5), 640, 360)
+        for optics, seed in ((intrinsics, 2), (intrinsics, 13), (zed, 2)):
             tcp[:] = np.diag([1., -1., -1., 1.])
             tcp[2, 3] = .3
-            paths = plan_start(planner, q, 1., mount, intrinsics, workspace, np.random.default_rng(seed))
+            paths = plan_start(planner, q, 1., mount, optics, workspace, np.random.default_rng(seed))
             np.testing.assert_array_equal(paths[0][0][0], q)
             camera = planner.frames(paths[-1][0][-1])[0]['gripper_tcp'] @ mount
-            self.assertGreaterEqual(view_coverage(camera, grid, *intrinsics), .5)
+            self.assertGreaterEqual(view_coverage(camera, grid, *optics), .5)
             goals.append(camera[:3, 3])
         self.assertGreater(np.linalg.norm(goals[0] - goals[1]), .01)
+        self.assertGreater(goals[2][2], goals[0][2])  # Narrower usable view with the ZED.
 
     def test_finger_occludes_object_only_along_the_optical_ray(self):
         camera = np.eye(4)

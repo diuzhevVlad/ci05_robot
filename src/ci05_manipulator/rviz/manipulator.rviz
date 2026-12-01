@@ -186,7 +186,7 @@ Visualization Manager:
       Max Value: 1
       Median window: 5
       Min Value: 0
-      Name: D405 RGB
+      Name: ZED RGB
       Normalize Range: true
       Topic:
         Depth: 5
@@ -194,14 +194,14 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Best Effort
         Transport Override: ""
-        Value: /camera/d405/color/image_raw
+        Value: /zed/left/image_rect_color
       Value: true
     - Class: rviz_default_plugins/Image
       Enabled: true
       Max Value: 1
       Median window: 5
       Min Value: 0
-      Name: D405 Depth
+      Name: ZED Depth
       Normalize Range: true
       Topic:
         Depth: 5
@@ -209,7 +209,7 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Best Effort
         Transport Override: ""
-        Value: /camera/d405/depth/image_rect_raw
+        Value: /zed/depth/image
       Value: true
     - Alpha: 1
       Autocompute Intensity Bounds: true
@@ -229,7 +229,7 @@ Visualization Manager:
       Max Intensity: 4096
       Min Color: 0; 0; 0
       Min Intensity: 0
-      Name: D405 RGB-D
+      Name: ZED RGB-D
       Position Transformer: XYZ
       Selectable: true
       Size (Pixels): 2
@@ -241,7 +241,7 @@ Visualization Manager:
         Filter size: 10
         History Policy: Keep Last
         Reliability Policy: Best Effort
-        Value: /camera/d405/depth/color/points
+        Value: /zed/points
       Use Fixed Frame: true
       Use rainbow: true
       Value: true
@@ -321,9 +321,9 @@ Visualization Manager:
       Yaw: 1.7749372720718384
     Saved: ~
 Window Geometry:
-  D405 Depth:
+  ZED Depth:
     collapsed: false
-  D405 RGB:
+  ZED RGB:
     collapsed: false
   Displays:
     collapsed: false

@@ -9,12 +9,13 @@ from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
+from .surface import Surface
 from .table_camera import edge_clearances, table_bounds, workspace_file
 
 
 def markers(workspace, xy, stamp):
-    outline, dot = Marker(), Marker()
-    for index, marker in enumerate((outline, dot)):
+    outline, dot, limit = Marker(), Marker(), Marker()
+    for index, marker in enumerate((outline, dot, limit)):
         marker.header.frame_id = 'base_link'
         marker.header.stamp = stamp
         marker.ns, marker.id = 'table', index
@@ -22,20 +23,24 @@ def markers(workspace, xy, stamp):
         marker.action = Marker.DELETE
     if workspace is not None:
         center, half, _, axes = table_bounds(workspace)
-        z = float(workspace['table_z'])
-        outline.type, outline.action = Marker.LINE_STRIP, Marker.ADD
-        outline.scale.x = .006
+        _, tcp_half, _, _ = table_bounds(workspace, tcp_projection=True)
+        surface = Surface.from_workspace(workspace)
         outline.color.b, outline.color.g, outline.color.a = 1., .8, 1.
-        for corner in ((-1,-1), (1,-1), (1,1), (-1,1), (-1,-1)):
-            x, y = center + axes.T @ (corner * half)
-            outline.points.append(Point(x=float(x), y=float(y), z=z))
+        limit.color.r, limit.color.g, limit.color.a = 1., .65, 1.
+        for line, size in ((outline, half), (limit, tcp_half)):
+            line.type, line.action = Marker.LINE_STRIP, Marker.ADD
+            line.scale.x = .006
+            for corner in ((-1,-1), (1,-1), (1,1), (-1,1), (-1,-1)):
+                x, y = center + axes.T @ (corner * size)
+                height = surface.height([x, y])
+                line.points.append(Point(x=float(x), y=float(y), z=height))
         if xy is not None:
             dot.type, dot.action = Marker.SPHERE, Marker.ADD
             dot.scale.x = dot.scale.y = dot.scale.z = .025
-            dot.pose.position = Point(x=float(xy[0]), y=float(xy[1]), z=z)
-            inside = np.all(edge_clearances(xy, center, half, axes) >= 0.)
+            dot.pose.position = Point(x=float(xy[0]), y=float(xy[1]), z=surface.height(xy))
+            inside = np.all(edge_clearances(xy, center, tcp_half, axes) >= 0.)
             dot.color.r, dot.color.g, dot.color.a = float(not inside), float(inside), 1.
-    return MarkerArray(markers=[outline, dot])
+    return MarkerArray(markers=[outline, dot, limit])
 
 
 class TableMarkers(Node):

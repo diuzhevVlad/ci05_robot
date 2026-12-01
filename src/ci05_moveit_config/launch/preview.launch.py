@@ -16,6 +16,9 @@ def setup(context):
     config = Path(get_package_share_directory('ci05_moveit_config')) / 'config'
     robot = installed_model(d405_preview=True, package_uris=True)[0]
     semantic = ET.parse(config / 'ci05.srdf').getroot()
+    d405_pair = semantic.find("disable_collisions[@link2='d405_preview_body']")
+    if d405_pair is not None and robot.find("link[@name='d405_preview_body']") is None:
+        semantic.remove(d405_pair)
     for joint in robot.findall('joint'):
         ET.SubElement(semantic, 'disable_collisions', reason='Adjacent',
                       link1=joint.find('parent').get('link'), link2=joint.find('child').get('link'))

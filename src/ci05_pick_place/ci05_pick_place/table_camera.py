@@ -13,9 +13,21 @@ from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from .surface import Surface
+
 TABLE_SIZE = np.array([1.22, .62])  # metres along the long and short edges
-DEPTH = '/camera/d405/aligned_depth_to_color/image_raw'
-INFO = '/camera/d405/color/camera_info'
+RGB = '/zed/left/image_rect_color'
+DEPTH = '/zed/depth/image'
+INFO = '/zed/left/camera_info'
+
+
+def depth_millimetres(image, bridge):
+    if image.encoding == '16UC1':
+        return bridge.imgmsg_to_cv2(image, 'passthrough')
+    if image.encoding != '32FC1':
+        raise ValueError(f'Unsupported aligned depth encoding: {image.encoding}')
+    meters = bridge.imgmsg_to_cv2(image, 'passthrough')
+    return np.where(np.isfinite(meters) & (meters > 0), meters, 0.) * 1000.
 
 
 def workspace_file():
@@ -23,7 +35,8 @@ def workspace_file():
     return config / 'ci05_pick_place' / 'workspace.json'
 
 
-def table_bounds(workspace):
+def table_bounds(workspace, *, tcp_projection=False):
+    """Calibrated rectangle in base XY, optionally extended for TCP motion."""
     if {'center', 'yaw'} <= workspace.keys():
         center = np.asarray(workspace['center'])
         half_size = TABLE_SIZE / 2
@@ -33,9 +46,11 @@ def table_bounds(workspace):
         half_size = (np.asarray(workspace['high']) - workspace['low']) / 2
         yaw = 0.
     else:
-        raise ValueError('Teach the table first: reset_cube --teach')
+        raise ValueError('Teach the table footprint first: reset_cube --teach-footprint')
     c, s = math.cos(yaw), math.sin(yaw)
     axes = np.array([[c, s], [-s, c]])
+    if tcp_projection:
+        half_size = half_size + .050  # 50 mm outside each physical table edge
     return center, half_size, yaw, axes
 
 
@@ -45,11 +60,12 @@ def edge_clearances(xy, center, half_size, axes):
 
 
 def cube_search_region(workspace, cube_size):
+    surface = Surface.from_workspace(workspace)
     center, half_size, _, axes = table_bounds(workspace)
     def contains(point):
         # The coarse estimate uses wrist depth and may see a side face.
         within_xy = np.all(edge_clearances(point[:2], center, half_size, axes) >= 0.)
-        return within_xy and abs(point[2] - (workspace['table_z'] + cube_size / 2)) <= .06
+        return within_xy and abs(point[2] - (surface.height(point[:2]) + cube_size / 2)) <= .06
     return contains
 
 
@@ -81,7 +97,7 @@ def table_workspace(depth, k, distortion, rot, origin, target, yaw, size):
     if long[0] * short[1] - long[1] * short[0] > 0:
         long, short = short, long
     center = target[:2] + (size[0]/2 - .053) * long + (size[1]/2 - .053) * short
-    return dict(center=center.tolist(), yaw=math.atan2(long[1], long[0]), table_z=float(target[2]))
+    return dict(center=center.tolist(), yaw=math.atan2(long[1], long[0]))
 
 
 def transform_matrix(transform):
@@ -96,15 +112,18 @@ def transform_matrix(transform):
 
 
 class TableCamera:
-    def __init__(self, node):
+    def __init__(self, node, image_topic=DEPTH):
         self.node = node
         self.bridge = CvBridge()
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, node)
-        for kind, topic in ((CameraInfo, INFO), (Image, DEPTH)):
+        for kind, topic in ((CameraInfo, INFO), (Image, image_topic)):
             node.subscribe(kind, topic, qos_profile_sensor_data)
 
     def frame(self, topic, after):
+        return self.stamped_frame(topic, after)[1:]
+
+    def stamped_frame(self, topic, after):
         info = self.node.sample(INFO)
         deadline = time.monotonic() + 4
         while True:
@@ -121,7 +140,5 @@ class TableCamera:
                     raise ValueError(f'Missing camera transform at image time: {error}') from error
                 after = stamp.nanoseconds * 1e-9
         pose = transform_matrix(transform)
-        if topic == DEPTH and image.encoding != '16UC1':
-            raise ValueError('Expected aligned depth in millimetres')
-        pixels = self.bridge.imgmsg_to_cv2(image, 'passthrough')
-        return pixels, np.asarray(info.k).reshape(3, 3), np.asarray(info.d), pose[:3, :3], pose[:3, 3]
+        pixels = depth_millimetres(image, self.bridge) if topic == DEPTH else self.bridge.imgmsg_to_cv2(image)
+        return stamp.nanoseconds * 1e-9, pixels, np.asarray(info.k).reshape(3, 3), np.asarray(info.d), pose[:3, :3], pose[:3, 3]

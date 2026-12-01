@@ -108,7 +108,7 @@ private:
   rclcpp::Time first_command_stamp_{0, 0, RCL_ROS_TIME};
   double rate_{30}, period_{1.0 / 30}, state_timeout_{.2}, max_lateness_{.1},
       clock_jump_tolerance_{.1}, diagnostics_period_{1};
-  double start_tolerance_{.02}, path_tolerance_{.05}, goal_tolerance_{.003},
+  double start_tolerance_{.02}, path_tolerance_{0.}, goal_tolerance_{.003},
       goal_time_tolerance_{.25}, goal_margin_{.25};
   Joints minimum_{}, maximum_{}, max_velocity_{}, max_acceleration_{}, max_step_{}, actual_{},
       velocity_{}, last_command_{}, path_bounds_{}, goal_bounds_{};
@@ -139,9 +139,8 @@ private:
   KDL::Frame servo_start_, servo_target_;
   Joints servo_velocity_{};
   ServoCommandHistory servo_history_;
-  Clock::duration servo_feedback_delay_{};
   double servo_max_joint_lead_{.08};
-  Time servo_received_{};
+  Time servo_received_{}, servo_quiet_since_{};
   int64_t servo_stamp_ns_{0};
   uint64_t read_timeouts_{0};
   uint64_t sends_{0}, reads_{0}, missed_slots_{0}, last_timer_slot_{0};

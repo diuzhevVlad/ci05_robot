@@ -15,16 +15,20 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
+from rclpy.task import Future
 from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String, UInt16
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .detection import POSE_WINDOW
-from .planning import JOINTS, JOINT_SPEED, TCP_SPEED, auxiliary_timing
+from .planning import JOINTS, JOINT_SPEED, TCP_SPEED
 from .pilz import PilzPlanner
 from .table_camera import workspace_file
 from moveit_msgs.msg import DisplayTrajectory, RobotTrajectory
+
+CUBE_GRASP_TARGET = 5900
+JAW_CLEARANCE = .005
 
 
 def joint_trajectory(path, times, velocities, accelerations=None):
@@ -101,8 +105,12 @@ class PickPlace(Node):
         age = self.get_clock().now().nanoseconds * 1e-9 - stamp
         return msg if -.05 <= age < .5 and stamp > after else None
 
-    def sample(self, topic, after=0, timeout=4):
-        return wait(lambda: self.fresh(topic, after), timeout, 'Missing fresh ' + topic)
+    def sample(self, topic, after=0, timeout=4, *, on_wait=None):
+        def read():
+            if on_wait:
+                on_wait()
+            return self.fresh(topic, after)
+        return wait(read, timeout, 'Missing fresh ' + topic)
 
     def joints(self):
         msg = self.sample('/joint_states')
@@ -112,13 +120,14 @@ class PickPlace(Node):
         msg = self.sample('/ci05_vision/' + name, after, timeout)
         return self.pose(msg, name)
 
-    def settled_pose(self, name, stopped):
+    def settled_pose(self, name, stopped, *, on_wait=None):
         # Flush moving-camera frames from the detector's rolling estimate.
         after = stopped
         deadline = time.monotonic() + 8
         for count in range(POSE_WINDOW):
             try:
-                msg = self.sample('/ci05_vision/' + name, after, min(4., deadline - time.monotonic()))
+                msg = self.sample('/ci05_vision/' + name, after, min(4., deadline - time.monotonic()),
+                                  on_wait=on_wait)
             except WaitTimeout as error:
                 raise WaitTimeout(f'{error} ({count}/{POSE_WINDOW} fresh post-arrival poses)') from error
             stamp = msg.header.stamp
@@ -147,8 +156,21 @@ class PickPlace(Node):
         if self.bag:
             self.bag.command("/pick_place/event", String(data=name))
 
-    def grip(self, step, target, table=None, guard=None, *, require_empty=False):
+    def jaw_clearance(self, joints, start_opening, target, table, *, tool_pose=None):
+        def clearance(opening):
+            frames = self.planner.frames(joints, opening)[0]
+            if tool_pose is None:
+                return self.planner.clearance(frames, table)
+            # Only the gripper is rigidly relocated to the proposed TCP pose.
+            move = tool_pose @ np.linalg.inv(frames['gripper_tcp'])
+            gripper = {name: move @ frames[name] for name in self.planner.geometry if name.startswith('gripper_')}
+            return self.planner.clearance(gripper, table, gripper)
+        return min(clearance(opening) for opening in np.linspace(start_opening, 1. - target / 9000, 15))
+
+    def grip(self, step, target, table=None, guard=None, *, require_empty=False, on_wait=None):
         self.confirm(step)
+        if on_wait:
+            on_wait()
         _, state = self.grip_state()
         if require_empty and state['torque_reached'] == '1' and int(state['position']) >= 100:
             raise RuntimeError('Gripper reports contact before survey; secure the object and start with empty jaws')
@@ -158,10 +180,8 @@ class PickPlace(Node):
             return
         if table is not None:
             before = self.joints()
-            for opening in np.linspace(1. - int(state['position']) / 9000, 1. - target / 9000, 15):
-                frames, _ = self.planner.frames(before, opening)
-                if self.planner.clearance(frames, table) < .005:
-                    raise ValueError('Insufficient jaw clearance')
+            if self.jaw_clearance(before, 1. - int(state['position']) / 9000, target, table) < JAW_CLEARANCE:
+                raise ValueError('Insufficient jaw clearance')
             self.check_start(before)
         if guard:
             guard()
@@ -169,11 +189,13 @@ class PickPlace(Node):
         issued = self.get_clock().now().nanoseconds
         self.command.publish(command)
         if self.bag:
-            self.bag.command(self.command.topic_name, command, issued)
+            self.bag.command('/ctag2f90_driver/command', command, issued)
         moving = False
 
         def completed():
             nonlocal moving
+            if on_wait:
+                on_wait()
             msg, state = self.grip_state()
             moving |= msg.message == 'moving'
             position = int(state['position'])
@@ -194,7 +216,7 @@ class PickPlace(Node):
         if max(abs(self.joints() - q)) > .004:
             raise ValueError('Arm moved')
 
-    def move(self, step, *paths, table, opening, guard=None, stop_when=None, timing_factor=1.):
+    def move(self, step, *paths, table, opening, guard=None, stop_when=None):
         segments = []
         elapsed = 0.
         for segment in paths:
@@ -202,14 +224,13 @@ class PickPlace(Node):
                 q, t, v, a = segment
             else:
                 path, times = segment
-                knot_times = times * timing_factor if times is not None else None
                 q, t, v, a = self.planner.cartesian_trajectory(
-                    path, JOINT_SPEED, TCP_SPEED, table, opening, knot_times)
+                    path, JOINT_SPEED, TCP_SPEED, table, opening, times)
+            q, t, v, a = self.planner.execution_timing((q, t, v, a))
             first = 1 if segments else 0
             segments.append((q[first:], elapsed + t[first:], v[first:], a[first:]))
             elapsed += t[-1]
         trajectory = tuple(np.concatenate(parts) for parts in zip(*segments))
-        trajectory = auxiliary_timing(trajectory)
         state = self.planner.state(trajectory[0][0], opening)
         self.display.publish(DisplayTrajectory(trajectory_start=state,
                              trajectory=[RobotTrajectory(joint_trajectory=joint_trajectory(*trajectory))]))
@@ -258,8 +279,9 @@ class PickPlace(Node):
             raise RuntimeError(result.result.error_string or 'Trajectory failed')
         return self.get_clock().now().nanoseconds * 1e-9
 
-    def approach_center(self):
-        msg = self.sample('/ci05_vision/approach_center')
+    def approach_center(self, msg=None):
+        if msg is None:
+            msg = self.sample('/ci05_vision/approach_center')
         center = np.array([msg.point.x, msg.point.y, msg.point.z])
         if msg.header.frame_id != 'base_link' or not np.isfinite(center).all():
             raise ValueError('Invalid approach center')
@@ -273,6 +295,7 @@ class PickPlace(Node):
         client = Node(self.get_name() + '_planning_client')
         try:
             self.planner = PilzPlanner(self.sample('/robot_description').data, client, workspace_file())
+            self.planner.load_execution_limits()
             self.display = self.create_publisher(DisplayTrajectory, '/display_planned_path', 1)
             task(self)
         finally:
@@ -293,7 +316,8 @@ def run_node(task, assume_yes, name, planned=False):
     node = PickPlace(assume_yes, name)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
-    thread = threading.Thread(target=executor.spin, daemon=True)
+    finished = Future()
+    thread = threading.Thread(target=executor.spin_until_future_complete, args=(finished,), daemon=True)
     thread.start()
     try:
         if planned:
@@ -311,7 +335,8 @@ def run_node(task, assume_yes, name, planned=False):
         node.get_logger().error(str(error))
         raise SystemExit(1) from None
     finally:
-        executor.shutdown()
+        finished.set_result(None)
         thread.join()
+        executor.shutdown()
         node.destroy_node()
         rclpy.shutdown()

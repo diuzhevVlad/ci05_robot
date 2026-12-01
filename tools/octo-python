@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Launch the laptop's standalone Octo environment from inside the ROS Pixi environment.
+set -eu
+runtime=${OCTO_RUNTIME:-/tmp/ci05-octo}
+export PYTHONPATH="${OCTO_PYTHONPATH:-$runtime/gpubench/lib:$runtime/src}"
+cudnn="${OCTO_CUDNN_LIB:-$HOME/miniconda3/envs/detra/lib/python3.10/site-packages/nvidia/cudnn/lib}"
+export LD_LIBRARY_PATH="${OCTO_LD_LIBRARY_PATH:-$cudnn:/usr/local/cuda/lib64}"
+export PATH="/usr/local/cuda/bin:$PATH"
+export HF_HUB_OFFLINE=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
+export JAX_PLATFORMS="${JAX_PLATFORMS:-cuda}"
+exec "$runtime/env/bin/python" "$@"

@@ -14,13 +14,24 @@ import yaml
 from scipy.spatial.transform import Rotation
 
 from ci05_manipulator.model import assemble
-from ci05_pick_place.export import RGB, export
+from ci05_pick_place.export import RGB, export, servo_poses
 from ci05_pick_place.node import joint_trajectory
 from ci05_pick_place.planning import Planner
 from ci05_pick_place.recording import EpisodeBag
 
 
 class ExportTest(unittest.TestCase):
+    def test_servo_reference_uses_last_dispatched_target_and_marks_command_gaps(self):
+        planner = Mock()
+        planner.frames.side_effect = lambda q: ({'gripper_tcp': q},)
+        grid = np.arange(6, dtype=np.int64) * 100_000_000
+        joints = [(0, 0, [.1]*6)]
+        samples = [(50_000_000, [.2]*6), (110_000_000, [.3]*6), (350_000_000, [.4]*6),
+                   (450_000_000, [.5]*6)]
+        poses, usable = servo_poses(planner, samples, joints, grid, 150)
+        np.testing.assert_allclose(np.asarray(poses)[:, 0], [.1, .2, .3, .3, .4, .5])
+        np.testing.assert_array_equal(usable, [True, False, False, False, True])
+
     def test_driver_clock_causal_images_and_local_action_roundtrip(self):
         for continuous in (False, True):
             with self.subTest(continuous=continuous):

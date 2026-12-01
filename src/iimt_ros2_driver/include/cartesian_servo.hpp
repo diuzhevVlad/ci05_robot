@@ -15,7 +15,7 @@ public:
   KDL::Frame target(const geometry_msgs::msg::Pose &pose) const;
   trajectory::Point step(const Joints &reference, const Joints &measured, const Joints &velocity,
                          const KDL::Frame &start, const KDL::Frame &target, double elapsed,
-                         const Joints &vmax, const Joints &amax, double dt);
+                         const Joints &vmax, const Joints &amax, double dt, double max_lead);
   KDL::Frame pose(const Joints &q);
 private:
   double clearance(const KDL::Vector &p) const;

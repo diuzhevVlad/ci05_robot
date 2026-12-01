@@ -1,10 +1,13 @@
 import unittest
 
 import numpy as np
+from builtin_interfaces.msg import Time
 from geometry_msgs.msg import Pose, Quaternion
 from scipy.spatial.transform import Rotation
 
 from ci05_pick_place.servol_safety import TableGuard
+from ci05_pick_place.table_camera import cube_search_region, table_bounds
+from ci05_pick_place.table_markers import markers
 
 
 def pose(x=0., y=0., z=.1, yaw=0.):
@@ -17,7 +20,7 @@ def pose(x=0., y=0., z=.1, yaw=0.):
 
 class ServoSafetyTest(unittest.TestCase):
     def setUp(self):
-        self.guard = TableGuard([0., 0., .61, .31, .6, 0.], .005)
+        self.guard = TableGuard([0., 0., .61, .31, .6, 0., 0., 0.], .005)
 
     def test_continue_in_acknowledged_tcp_frame(self):
         measured = pose()
@@ -28,8 +31,8 @@ class ServoSafetyTest(unittest.TestCase):
 
     def test_lead_is_bounded_relative_to_measured_tcp(self):
         measured = pose()
-        point, quat = self.guard.target(measured, pose(x=.01, z=0., yaw=.05), pose(x=.035, yaw=.09))
-        self.assertAlmostEqual(np.linalg.norm(point-[0, 0, .1]), .036)
+        point, quat = self.guard.target(measured, pose(x=.01, z=0., yaw=.05), pose(x=.070, yaw=.09))
+        self.assertAlmostEqual(np.linalg.norm(point-[0, 0, .1]), .072)
         self.assertAlmostEqual(Rotation.from_quat(quat).magnitude(), .1)
 
     def test_reject_measured_tcp_below_table_and_invalid_quaternion(self):
@@ -37,3 +40,20 @@ class ServoSafetyTest(unittest.TestCase):
             self.guard.target(pose(z=-.001), pose(z=0.))
         with self.assertRaises(ValueError):
             self.guard.target(pose(), Pose(orientation=Quaternion(w=0.)))
+
+    def test_rotated_table_projection_extension(self):
+        workspace = dict(center=[.4, -.2], yaw=.8, table_plane=dict(origin_xy=[0., 0.], z_m=.01, slope_xy=[0., 0.]))
+        center, half, yaw, axes = table_bounds(workspace, tcp_projection=True)
+        np.testing.assert_allclose(half, [.66, .36])
+        guard = TableGuard([*center, *half, yaw, .01, 0., 0.], .005)
+        for axis, physical_half in zip(axes, (.61, .31)):
+            for side in (-1., 1.):
+                xy = center + side * axis * (physical_half+.049)
+                self.assertFalse(cube_search_region(workspace, .04)(np.r_[xy, .03]))
+                self.assertEqual(markers(workspace, xy, Time()).markers[1].color.g, 1.)
+                point, _ = guard.target(pose(*xy), pose(z=0.))
+                np.testing.assert_allclose(point[:2], center + side * axis * (physical_half+.045))
+                beyond = center + side * axis * (physical_half+.051)
+                with self.assertRaises(ValueError):
+                    guard.target(pose(*beyond), pose(z=0.))
+                self.assertEqual(markers(workspace, beyond, Time()).markers[1].color.r, 1.)

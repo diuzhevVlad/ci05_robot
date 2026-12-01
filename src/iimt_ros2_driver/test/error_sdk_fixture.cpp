@@ -52,6 +52,10 @@ BOOL API_Servoj(JTRHD, ServojParam *command) {
     std::fprintf(stderr, "fixture: final setpoint\n");
   if (enabled("IIMT_TEST_SERVO_FAIL"))
     return FALSE;
+  if (enabled("IIMT_TEST_FEEDBACK_JUMP") && command->q[5] > .24) {
+    std::lock_guard<std::mutex> lock(mutex);
+    position[5] = .14;
+  }
   if (enabled("IIMT_TEST_FOLLOW_COMMAND")) {
     std::lock_guard<std::mutex> lock(mutex);
     if (enabled("IIMT_TEST_DELAY_SERVO")) {

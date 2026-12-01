@@ -22,10 +22,14 @@ from ci05_manipulator.model import installed_model
 from ci05_pick_place.servol_safety import components
 
 
-def run_case(config, name, increment, expected_fault):
+def run_case(config, name, increment, *, blocked=False):
     fixture = Path('build/iimt_ros2_driver/iimt_driver_error_fixture').resolve()
-    env = dict(os.environ, IIMT_TEST_SERVO_SEED='1', IIMT_TEST_DELAY_SERVO='1',
-               IIMT_TEST_FOLLOW_COMMAND=str(int(name == 'following')))
+    env = dict(os.environ, IIMT_TEST_SERVO_SEED='1', IIMT_TEST_DELAY_SERVO=str(int(name != 'prompt')),
+               IIMT_TEST_FOLLOW_COMMAND=str(int(not blocked)))
+    if name == 'excess_lead':
+        env['IIMT_TEST_FEEDBACK_JUMP'] = '1'
+    if name == 'following':
+        env['IIMT_TEST_STOP_FAIL'] = '1'
     node = rclpy.create_node('test_' + name)
     feedback, commands, statuses, poses = [], [], [], []
     root = '/' + name + '/iimt_ros2_driver/'
@@ -53,7 +57,7 @@ def run_case(config, name, increment, expected_fault):
             initial_joint = feedback[-1].position[5]
             peak_lead = 0.
             for i in range(22):
-                # Hold a blocked axis at 0.065 rad: inside the lead cap but outside tracking tolerance.
+                # Hold the blocked axis beyond the old 0.05 rad fault threshold.
                 angle = min((i + 1) * increment, .065 if name == 'stuck' else .20)
                 q = target.pose.orientation
                 q.x, q.y, q.z, q.w = (initial * Rotation.from_rotvec([0., 0., angle])).as_quat().tolist()
@@ -63,18 +67,51 @@ def run_case(config, name, increment, expected_fault):
                 if commands:
                     peak_lead = max(peak_lead, abs(commands[-1].position[5] - feedback[-1].position[5]))
             assert commands and statuses
+            fields = {v.key: v.value for v in statuses[-1].status[0].values}
+            assert 'servol_feedback_delay_ms' not in fields
+
             status = statuses[-1].status[0]
-            if expected_fault:
-                assert ord(status.level) == 2 and expected_fault in status.message, status.message
-                assert 'joint=joint6' in status.message, status.message
-                assert all(abs(cmd.position[5]-initial_joint) <= .08 for cmd in commands)
+            assert ord(status.level) < 2 and fields['servol_active'] == 'true', status.message
+            if blocked:
+                assert peak_lead > (.08 if name == 'excess_lead' else .05)
+                assert all(abs(cmd.position[5]-initial_joint) <= .080001 for cmd in commands)
+                assert abs(commands[-1].position[5]-commands[-8].position[5]) < .001
                 count = len(commands)
-                pump(.25)
-                assert count == len(commands), 'Fault did not stop ServoJ dispatch'
+                target.header.stamp = node.get_clock().now().to_msg()
+                pub.publish(target)
+                pump(.1)
+                assert len(commands) > count, 'Tracking difference stopped the stream'
             else:
-                assert ord(status.level) < 2, status.message
                 assert abs(feedback[-1].position[5]-initial_joint) > .18
-                assert peak_lead > .05, 'Scenario did not exceed the old tracking threshold'
+                if name == 'prompt':
+                    speed = max(abs(b.position[5] - a.position[5]) /
+                                ((rclpy.time.Time.from_msg(b.header.stamp) -
+                                  rclpy.time.Time.from_msg(a.header.stamp)).nanoseconds * 1e-9)
+                                for a, b in zip(commands, commands[1:]))
+                    assert speed > .28, f'Prompt joint motion was rate-limited to {speed:.3f} rad/s'
+                else:
+                    assert peak_lead > .05, 'Delayed fixture did not exercise the lead budget'
+            if name == 'following':
+                # Fault injection: Stop always fails. A verified stationary pause must
+                # be resumable, whereas dropping the stream with queued motion must latch.
+                for _ in range(8):
+                    target.header.stamp = node.get_clock().now().to_msg()
+                    pub.publish(target)
+                    pump(.1)
+                pump(.5)
+                entry = statuses[-1].status[0]
+                assert ord(entry.level) < 2 and dict((v.key, v.value) for v in entry.values)['servol_active'] == 'false'
+                count = len(commands)
+                pump(.1)
+                assert len(commands) == count
+                q.x, q.y, q.z, q.w = initial.as_quat().tolist()
+                target.header.stamp = node.get_clock().now().to_msg()
+                pub.publish(target)
+                pump(.5)
+                assert len(commands) > count, 'Fresh target did not resume after stationary timeout'
+                error = statuses[-1].status[0]
+                assert ord(error.level) == 2 and 'Stop=false Clear=true' in error.message, error.message
+                print('PASS: stationary watchdog resumes; moving watchdog retains failed stop')
             print(f'PASS: {name}, peak joint6 lead {peak_lead:.3f} rad')
         except BaseException:
             log.seek(0)
@@ -94,13 +131,16 @@ def main():
     params = dict(enable_motion=True, feedback_transport='sdk', command_rate=125., read_rate=125.,
                   trajectory_advance_ms=330., diagnostics_period=.05,
                   robot_description=ET.tostring(installed_model(None)[0], encoding='unicode'),
-                  servol=dict(enabled=True, workspace=[0., 0., 1., 1., 0., -1.]))
+                  servol=dict(enabled=True, workspace=[0., 0., 1., 1., 0., -1., 0., 0.]))
     with rclpy.init(), tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp) / 'params.yaml'
         config.write_text(yaml.safe_dump({'/**': {'ros__parameters': params}}))
-        run_case(config, 'following', .018, None)
-        run_case(config, 'stuck', .012, 'ServoL delayed tracking error')
-        run_case(config, 'excess_lead', .055, 'ServoL joint command lead exceeded')
+        run_case(config, 'prompt', .055)
+        run_case(config, 'following', .018)
+        run_case(config, 'fast_following', .055)
+        run_case(config, 'stuck', .012, blocked=True)
+        run_case(config, 'stuck_at_limit', .055, blocked=True)
+        run_case(config, 'excess_lead', .055, blocked=True)
 
 
 if __name__ == '__main__':

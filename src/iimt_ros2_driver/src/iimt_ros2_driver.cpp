@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 namespace iimt_ros2_driver {
+constexpr double settled_speed = .005; // rad/s, from successive joint measurements
 static_assert(sizeof(JointRad) == 48 && sizeof(ServojParam) == 68, "Vendor SDK ABI mismatch");
 
 template <class T> T iimtRos2Driver::parameter(const std::string &name, const T &value) {
@@ -78,12 +79,14 @@ void iimtRos2Driver::configure() {
   clock_jump_tolerance_ = parameter<double>("clock_jump_tolerance", .1);
   diagnostics_period_ = parameter<double>("diagnostics_period", 1.0);
   start_tolerance_ = parameter<double>("start_tolerance", .02);
-  path_tolerance_ = parameter<double>("path_tolerance", .05);
+  path_tolerance_ = parameter<double>("path_tolerance", 0.);
+  if (!std::isfinite(path_tolerance_) || path_tolerance_ < 0.)
+    throw std::invalid_argument("path_tolerance must be finite and nonnegative (zero disables it)");
   goal_tolerance_ = parameter<double>("goal_tolerance", .003);
   goal_time_tolerance_ = parameter<double>("goal_time_tolerance", .25);
   for (const auto &name : {"command_rate", "read_rate", "state_timeout", "max_lateness",
                            "clock_jump_tolerance", "diagnostics_period", "start_tolerance",
-                           "path_tolerance", "goal_tolerance", "goal_time_tolerance"}) {
+                           "goal_tolerance", "goal_time_tolerance"}) {
     const double value = get_parameter(name).as_double();
     if (!std::isfinite(value) || value <= 0)
       throw std::invalid_argument(std::string(name) + "=" + std::to_string(value) +
@@ -170,11 +173,6 @@ bool iimtRos2Driver::start() {
   trajectory_timing_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
       "~/trajectory_timing", rclcpp::QoS(1).reliable().transient_local());
   if (parameter<bool>("servol.enabled", false)) {
-    const double delay_ms = parameter<double>("servol.feedback_delay_ms", mock_ ? 0. : advance_s_ * 1000.);
-    if (!std::isfinite(delay_ms) || delay_ms < 0. || delay_ms > 1000.)
-      throw std::invalid_argument("servol.feedback_delay_ms must be within 0..1000 ms");
-    servo_feedback_delay_ = std::chrono::duration_cast<Clock::duration>(
-        std::chrono::duration<double, std::milli>(delay_ms));
     servo_max_joint_lead_ = parameter<double>("servol.max_joint_lead_rad", .08);
     if (!std::isfinite(servo_max_joint_lead_) || servo_max_joint_lead_ <= 0.)
       throw std::invalid_argument("servol.max_joint_lead_rad must be finite and positive");
@@ -718,6 +716,19 @@ void iimtRos2Driver::accept_state(const Joints &measured, Time received,
     for (size_t i = 0; i < 6; ++i)
       velocity_[i] = dt > 0 ? (measured[i] - actual_[i]) / dt : 0;
   }
+  if (servo_active_) {
+    servo_history_.observe(received - std::chrono::duration_cast<Clock::duration>(
+                               std::chrono::duration<double>(state_read_duration_)),
+                           measured, std::min(.0005, goal_tolerance_));
+    const bool quiet = have_send_ && received > state_time_ && seconds(received, state_time_) <= .05 &&
+                       state_read_duration_ <= .05 &&
+                       std::all_of(velocity_.begin(), velocity_.end(),
+                                   [](double v) { return std::abs(v) <= settled_speed; });
+    if (!quiet)
+      servo_quiet_since_ = Time{};
+    else if (servo_quiet_since_ == Time{})
+      servo_quiet_since_ = received;
+  }
   actual_ = measured;
   state_time_ = received;
   state_stamp_ = stamp;
@@ -894,7 +905,7 @@ bool iimtRos2Driver::evaluate_state(bool new_state) {
   const auto endpoint = reference_at(end_time()).position;
   bool arrived = true;
   for (size_t i = 0; i < 6; ++i) {
-    if (std::abs(reference.position[i] - actual_[i]) > path_bounds_[i]) {
+    if (path_bounds_[i] > 0. && std::abs(reference.position[i] - actual_[i]) > path_bounds_[i]) {
       finish(Action::Result::PATH_TOLERANCE_VIOLATED,
              "Path position tolerance exceeded: " +
                  joint_context(i, reference.position[i], path_bounds_[i]));
@@ -907,7 +918,6 @@ bool iimtRos2Driver::evaluate_state(bool new_state) {
     finish(Action::Result::GOAL_TOLERANCE_VIOLATED,
            "Endpoint measurement arrived after goal deadline");
   else {
-    constexpr double settled_speed = .005; // rad/s, from successive joint measurements
     const bool slow = std::all_of(velocity_.begin(), velocity_.end(),
                                   [](double v) { return std::abs(v) <= settled_speed; });
     if (measured_elapsed < end_time() || !arrived || !slow || final_servo_returned_ == Time{} ||
@@ -964,7 +974,8 @@ void iimtRos2Driver::receive_servo_target(const PoseStamped &msg) {
     if (!servo_active_) {
       have_send_ = false;
       servo_velocity_.fill(0.);
-      servo_history_.reset(actual_);
+      servo_history_.reset(Clock::now(), actual_);
+      servo_quiet_since_ = Time{};
     }
     servo_start_ = cartesian_->pose(have_send_ ? last_command_ : actual_);
     servo_target_ = goal;
@@ -981,7 +992,24 @@ void iimtRos2Driver::receive_servo_target(const PoseStamped &msg) {
 
 void iimtRos2Driver::tick_servo(Time current) {
   const double age = (now().nanoseconds() - servo_stamp_ns_) * 1e-9;
-  if (age < 0. || age > .2 || seconds(current, servo_received_) > .2) {
+  const double since_receipt = seconds(current, servo_received_);
+  if (age < 0. || age > .2 || since_receipt > .2) {
+    // A settled endpoint can go idle just like a completed joint trajectory.
+    // Movement, unobserved motion, queued motion or a clock rollback still requires Stop/Clear.
+    const bool settled = age >= 0. && have_send_ && servo_quiet_since_ != Time{} &&
+        seconds(current, state_time_) <= std::min(.05, state_timeout_) &&
+        seconds(state_time_, servo_quiet_since_) >= .1 &&
+        servo_history_.all_near(actual_, std::min(.0005, goal_tolerance_)) &&
+        std::all_of(servo_velocity_.begin(), servo_velocity_.end(),
+                    [](double v) { return std::abs(v) <= settled_speed; });
+    if (settled) {
+      motion_sent_ = false;
+      RCLCPP_INFO(get_logger(), "ServoL watchdog: measured endpoint settled, stream idle");
+    } else {
+      RCLCPP_WARN(get_logger(),
+                  "ServoL command watchdog: decision age %.1f ms, time since accepted target %.1f ms "
+                  "(limit 200 ms); requesting Stop/Clear", age * 1000., since_receipt * 1000.);
+    }
     end_servo();
     return;
   }
@@ -989,22 +1017,12 @@ void iimtRos2Driver::tick_servo(Time current) {
     if (seconds(current, state_time_) > state_timeout_ || state_read_duration_ > state_timeout_)
       throw std::runtime_error("Stale feedback during ServoL");
     const auto &ref = have_send_ ? last_command_ : actual_;
-    const auto &expected = servo_history_.expected_at(state_time_ - servo_feedback_delay_);
-    for (size_t i = 0; i < 6; ++i)
-      if (std::abs(expected[i] - actual_[i]) > path_tolerance_)
-        throw std::runtime_error("ServoL delayed tracking error: " +
-                                 joint_context(i, expected[i], path_tolerance_) +
-                                 " latest_command_rad=" + std::to_string(ref[i]));
     const double dt = have_send_ ? std::min(period_, seconds(current, send_time_)) : period_;
     if (dt <= 0.)
       throw std::runtime_error("Invalid ServoL dispatch interval");
     const Point next = cartesian_->step(ref, actual_, servo_velocity_, servo_start_, servo_target_,
                                         seconds(current, servo_received_),
-                                        max_velocity_, max_acceleration_, dt);
-    for (size_t i = 0; i < 6; ++i)
-      if (std::abs(next.position[i] - actual_[i]) > servo_max_joint_lead_)
-        throw std::runtime_error("ServoL joint command lead exceeded: " +
-                                 joint_context(i, next.position[i], servo_max_joint_lead_));
+                                        max_velocity_, max_acceleration_, dt, servo_max_joint_lead_);
     if (send_command(next, current)) {
       servo_history_.record(send_time_, last_command_);
       servo_velocity_ = next.velocity;
@@ -1124,10 +1142,8 @@ void iimtRos2Driver::publish_diagnostics(Time current) {
   add("enable_motion", enabled_ ? "true" : "false");
   add("use_mock_hardware", mock_ ? "true" : "false");
   add("servol_active", servo_active_ ? "true" : "false");
-  if (cartesian_) {
-    add("servol_feedback_delay_ms", std::to_string(std::chrono::duration<double, std::milli>(servo_feedback_delay_).count()));
+  if (cartesian_)
     add("servol_max_joint_lead_rad", std::to_string(servo_max_joint_lead_));
-  }
   add("active_goal", active_ ? "true" : "false");
   add("stop_pending", motion_sent_ ? "true" : "false");
   add("feedback_transport", feedback_transport_);

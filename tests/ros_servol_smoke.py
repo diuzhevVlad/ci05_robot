@@ -24,6 +24,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 from ci05_manipulator.model import installed_model
 from ci05_pick_place.planning import JOINTS, Planner
 from ci05_pick_place.servol_safety import components
+from ci05_pick_place.surface import Surface
 from ci05_pick_place.table_camera import table_bounds, edge_clearances
 
 
@@ -88,15 +89,18 @@ def check_keyboard(node, measured, approved, sets):
         keyboard_node.destroy_node()
 
 
-def main():
+def main(with_octo=False):
     seed = [-.3, -1.3, 1.3, -1.2, -1.4, .2]
     model = installed_model(None)[0]
     tcp = Planner(ET.tostring(model)).frames(seed)[0]['gripper_tcp']
     yaw = .6
     outward = np.array([np.cos(yaw), np.sin(yaw)])
-    center = tcp[:2, 3] - outward * (.61 - .012)
-    calibration = dict(center=center.tolist(), yaw=yaw, table_z=float(tcp[2, 3] - .012))
-    center, half, _, axes = table_bounds(calibration)
+    center = tcp[:2, 3] - outward * (.61 + .050 - .012)
+    calibration = dict(center=center.tolist(), yaw=yaw,
+                       table_plane=dict(origin_xy=tcp[:2, 3].tolist(), z_m=float(tcp[2, 3] - .012),
+                                        slope_xy=[.025, -.008]))
+    surface = Surface.from_workspace(calibration)
+    center, half, _, axes = table_bounds(calibration, tcp_projection=True)
 
     with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryFile(mode='w+') as log:
         path = Path(temp) / 'ci05_pick_place' / 'workspace.json'
@@ -166,7 +170,7 @@ def main():
             for frame in approved:
                 point, _ = components(frame.pose)
                 np.testing.assert_allclose([min(edge_clearances(point[:2], center, half, axes)),
-                                            point[2]-calibration['table_z']], [.005, .005], atol=1e-6)
+                                            surface.distance(point)], [.005, .005], atol=1e-6)
             spin(.35)
             final_count = len(sets)
             spin(.2)
@@ -174,7 +178,7 @@ def main():
             for frame in measured:
                 point, _ = components(frame.pose)
                 assert min(edge_clearances(point[:2], center, half, axes)) >= 0.
-                assert point[2] >= calibration['table_z']
+                assert surface.distance(point) >= 0.
             end, _ = components(measured[-1].pose)
             assert (end[:2]-tcp[:2, 3]) @ outward > .001 and end[2] < tcp[2, 3]-.001
             # Restart after the watchdog, then advance from acknowledged references.
@@ -197,6 +201,9 @@ def main():
             spin(.3)
             node.destroy_publisher(pub)
             check_keyboard(node, measured, approved, sets)
+            if with_octo:
+                from provider_replay import check_provider
+                check_provider(node, spin, sets, approved)
             print(f'PASS: clamped XY/Z, {final_count} ServoJ setpoints, watchdog, reference continuity')
         except BaseException:
             log.seek(0)
@@ -215,4 +222,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--octo', action='store_true', help='Also replay wrist RGB through the local Octo checkpoint')
+    main(parser.parse_args().octo)

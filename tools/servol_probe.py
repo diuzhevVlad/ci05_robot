@@ -11,6 +11,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
 
+from ci05_pick_place.surface import Surface
 from ci05_pick_place.servol_safety import components
 from ci05_pick_place.table_camera import edge_clearances, table_bounds, workspace_file
 
@@ -56,11 +57,11 @@ def probe(node, move):
     if any(diag[k] != 'false' for k in ('active_goal', 'servol_active', 'stop_pending')):
         raise ValueError('Arm controller is busy')
     workspace = json.loads(workspace_file().read_text())
-    center, half, _, axes = table_bounds(workspace)
+    center, half, _, axes = table_bounds(workspace, tcp_projection=True)
     point, rotation = components(tcp[-1].pose)
     clearance = min(edge_clearances(point[:2], center, half, axes))
-    height = point[2] - workspace['table_z']
-    print(f'TCP base XYZ (m) {point.round(4)}, nearest edge {1000*clearance:.1f} mm, '
+    height = point[2] - Surface.from_workspace(workspace).height(point[:2])
+    print(f'TCP base XYZ (m) {point.round(4)}, TCP workspace edge {1000*clearance:.1f} mm, '
           f'above table {1000*height:.1f} mm, mock={diag["use_mock_hardware"]}, '
           f'enable_motion={diag["enable_motion"]}', flush=True)
     if not move:

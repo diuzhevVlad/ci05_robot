@@ -72,6 +72,30 @@ def assemble(arm_share, gripper_share, mount, package_uris=False):
     ET.SubElement(joint, 'parent', link='flange')
     ET.SubElement(joint, 'child', link='gripper_base')
     ET.SubElement(joint, 'origin', **origin_attributes(mount))
+    if 'zed2i' in mount:
+        camera = mount['zed2i']
+        raw = 'zed_left_raw_optical_frame'
+        rectified = 'zed_left_rectified_optical_frame'
+        for parent, child, pose in [('flange', raw, camera['flange_from_left_raw']),
+                                    (raw, rectified, camera['raw_from_rectified'])]:
+            ET.SubElement(robot, 'link', name=child)
+            joint = ET.SubElement(robot, 'joint', name=child + '_joint', type='fixed')
+            ET.SubElement(joint, 'parent', link=parent)
+            ET.SubElement(joint, 'child', link=child)
+            ET.SubElement(joint, 'origin', **origin_attributes(pose))
+        # Stereolabs zed_description: express the CAD mesh origin in the left optical frame.
+        body = robot.find(f"link[@name='{raw}']")
+        visual = ET.SubElement(body, 'visual', name='zed2i_housing')
+        ET.SubElement(visual, 'origin', xyz='0.060 0 -0.005', rpy='1.57079632679 -1.57079632679 0')
+        mesh_path = (Path(arm_share) / 'meshes/accessories/zed2i.stl').resolve(strict=True)
+        ET.SubElement(ET.SubElement(visual, 'geometry'), 'mesh', filename=(
+            'package://ci05_description/meshes/accessories/zed2i.stl' if package_uris else mesh_path.as_uri()))
+        material = ET.SubElement(visual, 'material', name='zed2i_housing_color')
+        ET.SubElement(material, 'color', rgba='0.25 0.25 0.25 1')
+        # Bounding box of the same mesh in raw optical axes, rounded outward.
+        collision = ET.SubElement(body, 'collision', name='zed2i_housing')
+        ET.SubElement(collision, 'origin', xyz='0.060 -0.00019 -0.00141', rpy='0 0 0')
+        ET.SubElement(ET.SubElement(collision, 'geometry'), 'box', size='0.176 0.031 0.044')
     ET.indent(robot, space='  ')
     return robot
 
@@ -83,7 +107,7 @@ def installed_model(mount_file=None, d405_preview=False, package_uris=False):
     mount_file = mount_file or Path(get_package_share_directory('ci05_manipulator')) / 'config/mount.yaml'
     mount = yaml.safe_load(Path(mount_file).read_text())
     robot = assemble(arm, gripper, mount, package_uris)
-    if d405_preview and 'connector' in mount:
+    if d405_preview and 'connector' in mount and 'zed2i' not in mount:
         share = Path(get_package_share_directory('ci05_manipulator'))
         frame = 'd405_preview_connector_frame'
         ET.SubElement(robot, 'link', name=frame)
@@ -114,6 +138,9 @@ def export(destination, mount_file=None):
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
+        asset_license = source.with_suffix('.LICENSE')
+        if asset_license.is_file():
+            shutil.copyfile(asset_license, target.with_suffix('.LICENSE'))
         mesh.set('filename', relative.as_posix())
     for label, share in [('arm', arm), ('gripper', gripper)]:
         (destination / label).mkdir(exist_ok=True)

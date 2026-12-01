@@ -1,4 +1,5 @@
 {
+  "zed2i_visual": "Stereolabs zed-ros2-description commit 22468247c1653d08a1e213809f3e9ce76291487d, meshes/zed2i.stl, unmodified. See meshes/accessories/zed2i.LICENSE. The collision box encloses the same mesh.",
   "status": "provisional_physics_not_validated_in_Isaac",
   "kinematics": "nominal CI-05; flange at physical mounting face, 109 mm",
   "visuals": "two-manipulator package DAE, converted to STL in nominal frames; no geometry scaling or warping; DAE materials omitted",

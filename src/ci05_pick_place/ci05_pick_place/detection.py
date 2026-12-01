@@ -2,7 +2,11 @@
 import cv2
 import numpy as np
 
+from .surface import as_surface
+
+
 CUBE = 0.040
+PAPER_SIDE = .106
 TARGET = 0.090
 POSE_WINDOW = 10
 
@@ -11,6 +15,34 @@ def rays(pixels, k, distortion):
     xy = cv2.undistortPoints(np.asarray(pixels, np.float64).reshape(-1, 1, 2),
                              k, distortion).reshape(-1, 2)
     return np.column_stack((xy, np.ones(len(xy))))
+
+
+def white_target_center(bgr, k, distortion, rotation, translation, table, bounds):
+    """Centroid of the largest visible white component on the taught table plane."""
+    white = cv2.inRange(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV), (0, 0, 165), (179, 60, 255))
+    y, x = np.nonzero(white)
+    plane = as_surface(table)
+    distance = plane.distance(translation)
+    if not len(x) or distance <= 0.:
+        return None
+    directions = rays(np.column_stack((x, y)), k, distortion) @ rotation.T
+    denom = directions @ plane.normal
+    down = denom < -1e-6
+    directions = directions[down]
+    xy = translation[:2] + directions[:, :2] * (-distance / denom[down, None])
+    center, half, _, axes = bounds
+    inside = np.all(np.abs((xy-center) @ axes.T) <= half, axis=1)
+    white.fill(0)
+    white[y[down][inside], x[down][inside]] = 255
+    count, _, stats, centroids = cv2.connectedComponentsWithStats(white, connectivity=8)
+    if count < 2:
+        return None
+    largest = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+    if stats[largest, cv2.CC_STAT_AREA] < 9:
+        return None
+    ray = rotation @ rays(centroids[largest], k, distortion)[0]
+    denom = ray @ plane.normal
+    return translation - ray * (distance / denom) if denom < -1e-6 else None
 
 
 def unique(candidates):
@@ -33,26 +65,28 @@ def nearby_table_height(bounds, depth_mm, k, distortion, rotation, translation):
         return None
     depths = depth_mm[yy, xx] * .001
     heights = (rays(np.column_stack((xx, yy)), k, distortion) @ rotation[2]) * depths + translation[2]
-    table_z = np.median(heights)
-    if np.median(np.abs(heights - table_z)) > .010:
+    local_height = np.median(heights)
+    if np.median(np.abs(heights - local_height)) > .010:
         return None
-    return table_z
+    return local_height
 
 
-def square_on_table(corners, depth_mm, k, distortion, rotation, translation, side, height):
-    table_z = nearby_table_height(cv2.boundingRect(corners.astype(np.int32)), depth_mm,
+def square_on_table(corners, depth_mm, k, distortion, rotation, translation, side, height, surface=None):
+    local_height = nearby_table_height(cv2.boundingRect(corners.astype(np.int32)), depth_mm,
                                   k, distortion, rotation, translation)
-    if table_z is None:
+    if local_height is None:
         return None
     directions = rays(corners, k, distortion) @ rotation.T
-    if np.any(np.abs(directions[:, 2]) < .1):
+    plane = as_surface(local_height) if surface is None else surface
+    den = directions @ plane.normal
+    if np.any(den >= -.1):
         return None
-    distance = (table_z + height - translation[2]) / directions[:, 2]
+    distance = (height - plane.distance(translation)) / den
     vertices = translation + directions * distance[:, None]
     edges = np.roll(vertices, -1, axis=0) - vertices
     if np.all(distance > 0) and np.all(np.abs(np.linalg.norm(edges, axis=1) - side) < min(side * .20, .010)):
         center = vertices.mean(axis=0)
-        center[2] -= height / 2
+        center -= plane.normal * (height / 2)
         return center, np.arctan2(edges[0, 1], edges[0, 0])
     return None
 
@@ -80,7 +114,7 @@ def approach_center(bgr, depth_mm, k, distortion, rotation, translation, *, on_t
     return None
 
 
-def find_cube(bgr, depth_mm, k, distortion, rotation, translation):
+def find_cube(bgr, depth_mm, k, distortion, rotation, translation, surface=None):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     red = red_mask(hsv)
     contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -92,6 +126,7 @@ def find_cube(bgr, depth_mm, k, distortion, rotation, translation):
         table = nearby_table_height(bounds, depth_mm, k, distortion, rotation, translation)
         if table is None:
             continue
+        plane = as_surface(table) if surface is None else surface
         mask = np.zeros((h, w), np.uint8)
         cv2.drawContours(mask, [contour - (x, y)], 0, 255, cv2.FILLED)
         mask &= red[y:y+h, x:x+w]
@@ -107,9 +142,11 @@ def find_cube(bgr, depth_mm, k, distortion, rotation, translation):
                 continue
             outline = max(parts, key=cv2.contourArea)
             directions = rays(outline + (x, y), k, distortion) @ rotation.T
-            if np.any(directions[:, 2] >= -.1) or translation[2] <= table + CUBE:
+            den = directions @ plane.normal
+            camera_height = plane.distance(translation)
+            if np.any(den >= -.1) or camera_height <= CUBE:
                 continue
-            top = translation + directions * ((table + CUBE - translation[2]) / directions[:, 2, None])
+            top = translation + directions * ((CUBE - camera_height) / den[:, None])
             center, size, angle = cv2.minAreaRect(top[:, :2].astype(np.float32))
             error = max(abs(np.asarray(size) - CUBE))
             if error >= best_error:
@@ -119,20 +156,21 @@ def find_cube(bgr, depth_mm, k, distortion, rotation, translation):
             iy, ix = np.nonzero((component & face) & (depth_mm[y:y+h, x:x+w] > 0))
             if len(ix) < 20:
                 continue
-            z = (rays(np.c_[ix+x, iy+y], k, distortion) @ rotation[2]
-                 * depth_mm[iy+y, ix+x] * .001 + translation[2])
-            if abs(np.median(z) - (table + CUBE)) <= .024:
-                best = np.r_[center, table + CUBE / 2], np.deg2rad(angle)
+            world = translation + (rays(np.c_[ix+x, iy+y], k, distortion) @ rotation.T
+                                   * (depth_mm[iy+y, ix+x, None] * .001))
+            if abs(np.median(plane.distance(world)) - CUBE) <= .024:
+                face_center = np.r_[center, plane.height(center) + CUBE / plane.normal[2]]
+                best = face_center - plane.normal * (CUBE / 2), np.deg2rad(angle)
                 best_error = error
         if best is not None:
             cubes.append(best)
     return unique(cubes)
 
 
-def cutout_target(gray, depth, k, distortion, rotation, translation):
+def cutout_target(gray, depth, k, distortion, rotation, translation, surface=None):
     # An overexposed border may be open in the threshold image. Use the
     # 106 mm cutout outline, then verify the printed band on all four sides.
-    side = .106
+    side = PAPER_SIDE
     bright = cv2.inRange(gray, int(gray.max() * .70), 255)
     # Bridge thin print gaps before opening so the narrow white rim survives.
     bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
@@ -172,6 +210,11 @@ def cutout_target(gray, depth, k, distortion, rotation, translation):
             directions = rays(pixels, k, distortion) @ rotation.T
             if np.any(directions[:, 2] >= -.1):
                 continue
+            if surface is not None:
+                candidate = square_on_table(pixels, depth, k, distortion, rotation, translation, side, 0., surface)
+                if candidate is not None:
+                    candidates.append(candidate)
+                continue
             unit = directions / directions[:, 2, None]
             edges = np.linalg.norm(np.roll(unit, -1, axis=0) - unit, axis=1)
             height = side / edges.mean()
@@ -192,7 +235,7 @@ def cutout_target(gray, depth, k, distortion, rotation, translation):
     return unique(candidates)
 
 
-def find_target(bgr, depth_mm, k, distortion, rotation, translation):
+def find_target(bgr, depth_mm, k, distortion, rotation, translation, surface=None):
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     dark = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
                                  cv2.THRESH_BINARY_INV, 31, 10)
@@ -206,7 +249,7 @@ def find_target(bgr, depth_mm, k, distortion, rotation, translation):
         corners = cv2.approxPolyDP(inner, .02 * cv2.arcLength(inner, True), True)
         if len(corners) != 4 or not cv2.isContourConvex(corners):
             continue
-        candidate = square_on_table(corners, depth_mm, k, distortion, rotation, translation, TARGET, 0.)
+        candidate = square_on_table(corners, depth_mm, k, distortion, rotation, translation, TARGET, 0., surface)
         if candidate is not None:
             targets[i] = candidate
     # Adaptive thresholding can trace multiple nested edges of the same frame.
@@ -219,7 +262,7 @@ def find_target(bgr, depth_mm, k, distortion, rotation, translation):
             parent = hierarchy[0, parent, 3]
     if inner_targets:
         return unique(list(inner_targets.values()))
-    return cutout_target(gray, depth_mm, k, distortion, rotation, translation)
+    return cutout_target(gray, depth_mm, k, distortion, rotation, translation, surface)
 
 
 def stable_pose(samples):

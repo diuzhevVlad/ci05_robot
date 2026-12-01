@@ -2,11 +2,43 @@ import unittest
 
 import cv2
 import numpy as np
+from cv_bridge import CvBridge
 
-from ci05_pick_place.detection import approach_center, find_cube, find_target, stable_pose
+from ci05_pick_place.detection import approach_center, find_cube, find_target, stable_pose, white_target_center
+from ci05_pick_place.surface import Surface
+from ci05_pick_place.table_camera import depth_millimetres
 
 
 class TabletopTest(unittest.TestCase):
+    def test_metric_zed_depth_and_missing_pixels(self):
+        bridge = CvBridge()
+        meters = np.array([[.625, np.nan, np.inf, -np.inf, 0., -.2]], np.float32)
+        msg = bridge.cv2_to_imgmsg(meters, '32FC1')
+        np.testing.assert_array_equal(depth_millimetres(msg, bridge), [[625., 0., 0., 0., 0., 0.]])
+
+    def test_partial_white_target_clipped_to_table_before_component_selection(self):
+        k = np.array([[500., 0., 50.], [0., 500., 40.], [0., 0., 1.]])
+        bounds = np.zeros(2), np.array([.0205, .050]), 0., np.eye(2)
+        image = np.zeros((80, 100, 3), np.uint8)
+        args = k, np.zeros(5), np.diag([1., -1., -1.]), np.array([0., 0., .5]), 0., bounds
+        image[:, :30] = 245                      # larger white region off the table
+        image[40:65, 35:65] = (0, 255, 255)     # bright but saturated
+        image[20:22, 39:41] = 255               # white speckle
+        self.assertIsNone(white_target_center(image, *args))
+        image[:12, :41] = 225                    # clipped by both table and frame
+        np.testing.assert_allclose(white_target_center(image, *args), [-.015, .0345, 0.], atol=1e-8)
+
+    def test_white_target_ray_intersects_tilted_table(self):
+        image = np.zeros((80, 100, 3), np.uint8)
+        image[35:46, 65:76] = 220
+        k = np.array([[100., 0., 50.], [0., 100., 40.], [0., 0., 1.]])
+        plane = Surface([.30, -.20], -.04, [.2, -.1])
+        bounds = np.zeros(2), np.ones(2), 0., np.eye(2)
+        origin = np.array([.30, -.20, .5])
+        center = white_target_center(image, k, np.zeros(5), np.diag([1., -1., -1.]), origin, plane, bounds)
+        expected = origin + np.array([.2, 0., -1.]) * (.54 / 1.04)
+        np.testing.assert_allclose(center, expected, atol=1e-8)
+
     def test_cube_and_printed_target(self):
         # Downward camera at 0.5 m; one millimetre per pixel on the table.
         k = np.array([[500., 0, 320], [0, 500., 240], [0, 0, 1.]])
@@ -82,7 +114,7 @@ class TabletopTest(unittest.TestCase):
 
     def test_large_warm_background_outside_table(self):
         from ci05_pick_place.table_camera import cube_search_region
-        region = cube_search_region(dict(low=[-.2, -.2], high=[.2, .2], table_z=0.), .04)
+        region = cube_search_region(dict(low=[-.2, -.2], high=[.2, .2], table_plane=dict(origin_xy=[0., 0.], z_m=0., slope_xy=[0., 0.])), .04)
         image = np.zeros((100, 140, 3), np.uint8)
         image[:30, :35] = (35, 75, 180)
         image[40:61, 60:81] = (20, 50, 165)

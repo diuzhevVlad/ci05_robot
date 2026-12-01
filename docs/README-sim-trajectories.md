@@ -4,9 +4,9 @@
 
 ## 1. What to record
 
-The task is to pick up a **40 mm red cube** and place it on a **90 mm white square**. Begin with empty, open jaws in the starting camera view, with the cube and target visible. Record the final approach, grasp, continuous lift and retreat until a corner and parts of both adjoining target edges are visible, transfer, descent and release. End the training interval on confirmed release. Keep pauses that occur within the demonstration, including the wait for the jaws. Expert survey, scene reset, return to start and post-release inspection motion stay outside this interval.
+The task is to pick up a **40 mm red cube** and place it on a **90 mm white square**. Begin with empty, open jaws in the starting camera view, with the cube and target visible. Record the final approach, grasp, continuous lift and retreat, transfer, descent and release. The planned expert turns when a target corner and both adjoining edges are visible. The ServoL expert retreats until the entire target is visible from above. End the training interval on confirmed release. Keep pauses that occur within the demonstration, including the wait for the jaws. Expert survey, scene reset, return to start and post-release inspection motion stay outside this interval.
 
-Use the wrist color camera at **640 × 480**, landscape, normally 30 Hz. Save RGB as 8-bit, three-channel, lossless PNG at native resolution. Keep the image upright, with the red cube red when decoded as RGB. Physics and rendering may run at different rates. The policy decision grid is always **10 Hz in simulation time**.
+Use the wrist color camera at **640 × 360, 15 Hz** for the current ZED 2i setup (legacy D405 episodes use 640 × 480 at 30 Hz). Save RGB as 8-bit, three-channel, lossless PNG at native resolution. Keep the image upright, with the red cube red when decoded as RGB. Physics and rendering may run at different rates. The policy decision grid is always **10 Hz in simulation time**.
 
 ## 2. One episode on disk
 
@@ -34,9 +34,11 @@ Keep simulated and real batches under separate roots so episode IDs remain uniqu
 
 At each tᵢ select the **latest frame with receipt time ≤ tᵢ**. For example, at 1.000 s, a frame captured at 0.995 s but delivered at 1.005 s is available only for a later decision. Render a frame before or at the first decision. If the selected frame is stale, keep its row and set `valid=False`. Deleting the row would change the time separation between observations. N actions require N+1 reference poses. Stop at the last complete interval.
 
-At each decision time independently select the most recently received arm and gripper samples with receipt time ≤ tᵢ. Sample both streams before or at the first decision. In Isaac read the actual articulation positions before applying the next action. Map DOFs by joint name, and map gripper feedback into the CI-05 master joint convention if the simulated mechanism uses a different coordinate. The hardware gripper driver approximates this angle as `1 - raw_position / 9000`. Carry the last available measurement through a gap and set its freshness mask according to its age. For a future policy using all three streams, use `valid & joint_valid & gripper_valid` at each observation in its history. The current RGB policy uses `valid`.
+At each decision time independently select the most recently received arm and gripper samples with receipt time ≤ tᵢ. Sample both streams before or at the first decision. In Isaac read the actual articulation positions before applying the next action. Map DOFs by joint name, and map gripper feedback into the CI-05 master joint convention if the simulated mechanism uses a different coordinate. The hardware gripper driver approximates this angle as `1 - raw_position / 9000`. Carry the last available measurement through a gap and set its freshness mask according to its age. Octo uses valid RGB observations. TurboVLA requires `valid & joint_valid`; a stale or missing gripper sample contributes zero opening and a false freshness flag.
 
 On hardware the gripper driver timestamps the beginning of its serial read. Keep its receipt timestamp as well. In real episode 001, all 233 arm observations and 53 of 233 gripper observations met the 150 ms freshness threshold. When training with RGB and the six arm joints, use only the RGB and arm masks.
+
+ServoL recordings additionally export `action_valid` as a boolean array of length N. A false value excludes this action interval from the training loss, including from future action chunks. This marks stationary perception waits and missing command coverage. Keep the time grid intact. Older episodes omit this mask and their actions are treated as valid.
 
 ## 3. Seven action values, in order
 
@@ -89,15 +91,24 @@ This is the metadata from a real exported episode. Substitute the simulator's ti
 }
 ```
 
-`grasp` and `release` mark **confirmed completion**. `carry_start` marks the start of transfer execution. `inspection` timestamps the later outcome check. For continuous demonstrations, record `turn_observation` at the transition from lifting/retreating to moving toward the target. Its zero-based row is the last decision at or before the turn. `image` and `valid` come from that row. This field enables phase-by-phase evaluation.
+`grasp` and `release` mark **confirmed completion**. `carry_start` marks the start of transfer execution. `inspection` timestamps the later outcome check. For planned continuous demonstrations, record `turn_observation` at the transition from lifting/retreating to moving toward the target. Its zero-based row is the last decision at or before the turn. `image` and `valid` come from that row. ServoL exports instead set `expert` to `servol` and record `target_visible` in `events_ns` at the transition to placement.
 
-Use `success` when the released cube has settled with its footprint fully inside the target square and its center at half the cube height above the target plane (hardware tolerance ±10 mm). Use `failure` for a known miss and `unknown` when the outcome cannot be verified. Current imitation training uses successful episodes. The training prompt is fixed downstream to `Pick up the red cube and place it on the white square.`
+Use `success` when the released cube has settled with its footprint fully inside the target square and its center at half the cube height above the target plane (hardware tolerance ±10 mm). Use `failure` for a known miss and `unknown` when the outcome cannot be verified. Keep each episode’s observed result when combining datasets. Select outcomes explicitly for each training run. The training prompt is fixed downstream to `Pick up the red cube and place it on the white square.`
 
 ## 5. Wrist camera reference for Isaac
 
-The following values were recorded with the physical D405 in episode 001. The color intrinsics, in pixels at 640 × 480, are `fx=392.2871, fy=391.7925, cx=315.3366, cy=237.2599`. The recorded ROS `plumb_bob` coefficients in order `k1,k2,p1,p2,k3` are `[-0.0508292, 0.0570335, -0.00111084, 0.00049508, -0.0189317]`. If rendering with a pinhole approximation, identify it in the handoff.
+For the current ZED SDK stream use the rectified left pinhole camera at 640 × 360. On the installed camera, `fx=fy=477.1990, cx=314.1231, cy=177.3839` with zero distortion. The authoritative intrinsics are recorded on `/zed/left/camera_info`. Each bag also carries the calibrated TCP-to-optical transform in `/pick_place/calibration` as `tcp_to_optical`. The current matrix is
 
-The recorded camera mount below is the **pose of the color optical frame in the TCP frame**. For a column point, `p_tcp = T_tcp_optical @ p_optical`. Optical axes are +X right, +Y down, +Z forward. If the renderer uses a graphics camera with +Y up and −Z forward, convert the camera axes once when setting its pose. Check a render for matching jaw position and orientation in the image.
+```text
+-0.0161722   0.9998230   0.0096163  -0.0739916
+-0.9998594  -0.0161288  -0.0045768   0.0556614
+-0.0044209  -0.0096890   0.9999433  -0.2429805
+ 0           0           0           1
+```
+
+The following legacy values were recorded with the physical D405 in episode 001. The color intrinsics, in pixels at 640 × 480, are `fx=392.2871, fy=391.7925, cx=315.3366, cy=237.2599`. The recorded ROS `plumb_bob` coefficients in order `k1,k2,p1,p2,k3` are `[-0.0508292, 0.0570335, -0.00111084, 0.00049508, -0.0189317]`. If rendering with a pinhole approximation, identify it in the handoff.
+
+The legacy D405 camera mount below is the **pose of the color optical frame in the TCP frame**. For a column point, `p_tcp = T_tcp_optical @ p_optical`. Optical axes are +X right, +Y down, +Z forward. If the renderer uses a graphics camera with +Y up and −Z forward, convert the camera axes once when setting its pose. Check a render for matching jaw position and orientation in the image.
 
 ```text
 T_tcp_optical (translation in metres)
@@ -120,6 +131,8 @@ import numpy as np
 meta = json.loads(Path("episode.json").read_text())
 with np.load("steps.npz", allow_pickle=False) as s:
     t, r, c, valid, a = (s[k] for k in ("time_ns", "receipt_ns", "capture_ns", "valid", "action"))
+    if meta.get("expert") == "servol":
+        assert s["action_valid"].dtype == np.bool_ and s["action_valid"].shape == t.shape
     for prefix, width in (("joint", 6), ("gripper", 1)):
         pos = s[f"{prefix}_position"]
         stamp, receipt, fresh = (s[f"{prefix}_{k}"] for k in ("stamp_ns", "receipt_ns", "valid"))
@@ -143,11 +156,11 @@ assert np.isin(g, [0, 1]).all() and g[0] == g[-1] == 0
 assert np.array_equal(np.diff(g)[np.diff(g) != 0], [1, -1])
 for filename in (f"{x}.png" for x in np.unique(r)):
     image = cv2.imread(filename, cv2.IMREAD_UNCHANGED)
-    assert image is not None and image.shape == (480, 640, 3) and image.dtype == np.uint8, filename
+    assert image is not None and image.shape in ((360, 640, 3), (480, 640, 3)) and image.dtype == np.uint8, filename
 if "turn_observation" in meta:
     turn = meta["turn_observation"]
     i = turn["row"]
     assert 0 <= i < n and turn["image"] == f"{r[i]}.png" and turn["valid"] == bool(valid[i])
 ```
 
-Also watch one episode through grasp, turn and release. Compare the action pose round-trip with the commanded path and inspect the RGB at the turn to verify the target is visible. The current trainer takes two consecutive valid RGB observations, resizes each whole frame to 128 × 128 with area interpolation, and forms a four-action horizon downstream. Deliver native images and individual 100 ms actions so the same preprocessing can be used for both sources. The existing hardware preparation CLI expects MCAP input. A simulator export starts at its PNG/NPZ stage.
+Also watch one episode through grasp, turn and release. Compare the action pose round-trip with the commanded path and inspect the RGB at the turn to verify the target is visible. Octo uses two valid RGB observations resized to 128 × 128 and predicts four actions. TurboVLA uses one 224 × 224 image, six arm angles, gripper position and freshness, and predicts twelve actions. Both resize the full wrist image with area interpolation. Deliver native images and individual 100 ms actions so the same preprocessing can be used for both sources. The existing hardware preparation CLI expects MCAP input. A simulator export starts at its PNG/NPZ stage.

@@ -8,19 +8,30 @@ from ament_index_python.packages import get_package_prefix
 from .node import MissingSurveyDetection, PickupPlanRejected, UnobservableCarry
 
 
-def collect(directory, run):
+def collect(directory, run, *, servol=False):
     directory.mkdir(parents=True, exist_ok=True)
     numbers = (int(match[1]) for path in directory.iterdir()
-               if (match := re.fullmatch(r'episode_(\d+)(?:\.partial)?', path.name)))
+               if (match := re.fullmatch(r'episode_(\d+)(?:\.(?:partial|failure|unknown))?', path.name)))
     episode = max(numbers, default=0) + 1
+    reset_args = ('-y',) if servol else ('-y', '--next-start')
     while True:
         output = directory / f'episode_{episode:03d}'
         print(output, flush=True)
-        reset = run('reset_cube', '-y', '--next-start')
+        reset = run('reset_cube', *reset_args)
         if reset.returncode == MissingSurveyDetection.exit_code:
             run('random_start', '-y').check_returncode()
-            reset = run('reset_cube', '-y', '--next-start')
+            reset = run('reset_cube', *reset_args)
         reset.check_returncode()
+        if servol:
+            run('random_start', '-y').check_returncode()
+            result = run('servol_expert', '-y', '--record', str(output))
+            if result.returncode == MissingSurveyDetection.exit_code:
+                print('No cube in starting view. Trying random_start once more.', flush=True)
+                run('random_start', '-y').check_returncode()
+                result = run('servol_expert', '-y', '--record', str(output))
+            result.check_returncode()
+            episode += 1
+            continue
         retried_pickup = False
         while True:
             result = run('pick_place', '-y', '--record', str(output))
@@ -37,9 +48,9 @@ def collect(directory, run):
             break
 
 
-def main():
+def main(*, servol=False):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', nargs='?', type=Path, default=Path('recordings'))
+    parser.add_argument('directory', nargs='?', type=Path, default=Path('recordings_servol' if servol else 'recordings'))
     args = parser.parse_args()
     binaries = Path(get_package_prefix('ci05_pick_place')) / 'lib/ci05_pick_place'
 
@@ -47,7 +58,7 @@ def main():
         return subprocess.run([binaries / name, *arguments])
 
     try:
-        collect(args.directory, run)
+        collect(args.directory, run, servol=servol)
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except subprocess.CalledProcessError as error:

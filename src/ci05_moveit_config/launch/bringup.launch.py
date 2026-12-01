@@ -1,4 +1,4 @@
-"""Bring up the robot, D405, vision, MoveIt and Foxglove together."""
+"""Bring up the robot, wrist camera, vision, MoveIt and Foxglove together."""
 import json
 
 from launch import LaunchDescription
@@ -21,9 +21,11 @@ def manipulator(context):
     nodes = []
     if LaunchConfiguration('enable_servol').perform(context) == 'true':
         from ci05_pick_place.table_camera import table_bounds, workspace_file
+        from ci05_pick_place.surface import Surface
         calibration = json.loads(workspace_file().read_text())
-        center, half, yaw, _ = table_bounds(calibration)
-        bounds = [float(v) for v in (*center, *half, yaw, calibration['table_z'])]
+        center, half, yaw, _ = table_bounds(calibration, tcp_projection=True)
+        plane = Surface.from_workspace(calibration)
+        bounds = [float(v) for v in (*center, *half, yaw, plane.height(center), *plane.slope)]
         workspace = json.dumps(bounds, allow_nan=False)
         nodes.append(Node(package='ci05_pick_place', executable='servol_safety',
                           parameters=[{'workspace': bounds}], output='screen'))

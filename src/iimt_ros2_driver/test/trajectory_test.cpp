@@ -1,4 +1,5 @@
 #include "trajectory.hpp"
+#include "servo_tracking.hpp"
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -19,6 +20,22 @@ void rejects(const std::vector<Point> &points) {
     rejected = true;
   }
   require(rejected, "invalid trajectory accepted");
+}
+void test_unobserved_servo_excursion() {
+  using namespace std::chrono_literals;
+  iimt_ros2_driver::ServoCommandHistory history;
+  const auto start = std::chrono::steady_clock::now();
+  Joints home{}, away{};
+  away[5] = .02;
+  history.reset(start, home);
+  history.record(start + 8ms, away);
+  history.record(start + 16ms, home);
+  history.observe(start + 7ms, away, .0005); // The read predates the command.
+  history.observe(start + 150ms, home, .0005);
+  require(!history.all_near(home, .0005), "watchdog missed a queued reversal");
+  history.observe(start + 200ms, away, .0005);
+  history.observe(start + 208ms, home, .0005);
+  require(history.all_near(home, .0005), "watchdog failed to confirm the completed reversal");
 }
 void test_joint_mapping() {
   const std::vector<std::string> expected{"joint1", "joint2", "joint3",
@@ -200,6 +217,7 @@ int main() {
   test_positions_only();
   test_endpoint();
   test_joint_mapping();
+  test_unobserved_servo_excursion();
   Point a, b;
   a.time = 0;
   b.time = 4;

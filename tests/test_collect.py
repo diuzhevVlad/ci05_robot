@@ -8,6 +8,37 @@ from ci05_pick_place.node import MissingSurveyDetection, PickupPlanRejected, Uno
 
 
 class CollectionTest(unittest.TestCase):
+    def test_servol_uses_reset_and_skips_reserved_numbers(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'episode_006.unknown').mkdir()
+            calls = []
+            def run(name, *args):
+                calls.append((name, args))
+                return CompletedProcess(name, int(len(calls) == 6))
+            with self.assertRaises(CalledProcessError):
+                collect(root, run, servol=True)
+            self.assertEqual(calls, [
+                ('reset_cube', ('-y',)),
+                ('random_start', ('-y',)),
+                ('servol_expert', ('-y', '--record', str(root/'episode_007'))),
+                ('reset_cube', ('-y',)),
+                ('random_start', ('-y',)),
+                ('servol_expert', ('-y', '--record', str(root/'episode_008')))])
+
+    def test_servol_retries_only_a_missing_initial_view_once(self):
+        with TemporaryDirectory() as tmp:
+            calls = []
+            def run(name, *args):
+                calls.append((name, args))
+                code = MissingSurveyDetection.exit_code if name == 'servol_expert' else 0
+                return CompletedProcess(name, code)
+            with self.assertRaises(CalledProcessError):
+                collect(Path(tmp), run, servol=True)
+            self.assertEqual([name for name, _ in calls],
+                             ['reset_cube', 'random_start', 'servol_expert', 'random_start', 'servol_expert'])
+            self.assertEqual(calls[2], calls[4])
+
     def test_pickup_retry_keeps_layout_and_episode_and_stops_after_one_new_start(self):
         rejected = PickupPlanRejected.exit_code
         for last_code in (rejected, MissingSurveyDetection.exit_code, 1):

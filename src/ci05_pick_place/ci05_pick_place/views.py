@@ -10,16 +10,21 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from .table_camera import INFO, transform_matrix
 
 
-def view_coverage(camera, points, k, distortion, width, height):
+# Usable image bounds exclude the border and the region usually occupied by jaws.
+VIEW_BORDER = .05
+VIEW_BOTTOM = .75
+
+
+def view_coverage(camera, points, k, distortion, width, height, *, bottom=VIEW_BOTTOM):
     optical = (points - camera[:3, 3]) @ camera[:3, :3]
     front = optical[optical[:, 2] > 0]
     if not len(front):
         return 0.
     pixels, _ = cv2.projectPoints(front, np.zeros(3), np.zeros(3), k, distortion)
     x, y = pixels.reshape(-1, 2).T
-    # Reserve a border and the bottom quarter of the wrist image for the jaws.
-    return np.count_nonzero((.05 * width < x) & (x < .95 * width) &
-                            (.05 * height < y) & (y < .75 * height)) / len(points)
+    # By default reserve the bottom quarter for the jaws.
+    return np.count_nonzero((VIEW_BORDER * width < x) & (x < (1. - VIEW_BORDER) * width) &
+                            (VIEW_BORDER * height < y) & (y < bottom * height)) / len(points)
 
 
 def camera_pose(camera_xyz, aim, right_hint):
@@ -37,15 +42,16 @@ def camera_model(node):
     if hasattr(node, 'wrist_model'):
         return node.wrist_model
     tf = Buffer()
-    listener = TransformListener(tf, node)
+    node.wrist_listener = TransformListener(tf, node)
     node.subscribe(CameraInfo, INFO, qos_profile_sensor_data)
     info = node.sample(INFO)
     try:
         transform = tf.lookup_transform('gripper_tcp', info.header.frame_id, Time(),
                                         timeout=Duration(seconds=3)).transform
     except TransformException as error:
-        raise ValueError('Missing TCP to D405 transform') from error
+        raise ValueError(f'Missing gripper_tcp to {info.header.frame_id} transform') from error
     intrinsics = np.asarray(info.k).reshape(3, 3), np.asarray(info.d), info.width, info.height
+    node.wrist_tf = tf
     node.wrist_model = transform_matrix(transform), intrinsics
     return node.wrist_model
 

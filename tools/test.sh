@@ -15,3 +15,4 @@ python tests/ros_gripper_smoke.py
 python tests/ros_manipulator_smoke.py
 python tests/ros_servol_smoke.py
 python tests/ros_servol_tracking.py
+python tests/ros_servol_expert.py --record

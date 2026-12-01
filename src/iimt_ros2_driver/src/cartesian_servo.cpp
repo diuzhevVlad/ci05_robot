@@ -30,7 +30,7 @@ KDL::JntArray joints(const Joints &q) {
 CartesianServo::CartesianServo(const std::string &urdf, const std::vector<std::string> &names,
                                const std::vector<double> &workspace)
     : chain_(tcp_chain(urdf, names)), fk_(chain_), jac_solver_(chain_), table_(workspace) {
-  if (table_.size() != 6 || !std::all_of(table_.begin(), table_.end(), [](double v){return std::isfinite(v);})
+  if (table_.size() != 8 || !std::all_of(table_.begin(), table_.end(), [](double v){return std::isfinite(v);})
       || table_[2] <= 0 || table_[3] <= 0)
     throw std::invalid_argument("Invalid ServoL table bounds");
   for (const auto &seg : chain_.segments)
@@ -40,8 +40,10 @@ CartesianServo::CartesianServo(const std::string &urdf, const std::vector<std::s
 double CartesianServo::clearance(const KDL::Vector &p) const {
   const double x = p.x() - table_[0], y = p.y() - table_[1];
   const double c = std::cos(table_[4]), s = std::sin(table_[4]);
+  const double surface_z = table_[5] + table_[6]*x + table_[7]*y;
+  const double normal_length = std::hypot(1., std::hypot(table_[6], table_[7]));
   return std::min({table_[2] - std::abs(c*x + s*y), table_[3] - std::abs(-s*x + c*y),
-                   p.z() - table_[5]});
+                   (p.z() - surface_z) / normal_length});
 }
 
 KDL::Frame CartesianServo::target(const geometry_msgs::msg::Pose &pose) const {
@@ -77,7 +79,7 @@ void CartesianServo::check_segment(const Joints &from, const Joints &to) {
 
 trajectory::Point CartesianServo::step(const Joints &ref, const Joints &measured, const Joints &velocity,
                                        const KDL::Frame &start, const KDL::Frame &goal, double elapsed,
-                                       const Joints &vmax, const Joints &amax, double dt) {
+                                       const Joints &vmax, const Joints &amax, double dt, double max_lead) {
   if (clearance(pose(measured).p) < 0.)
     throw std::runtime_error("Measured TCP outside the calibrated table");
   KDL::Jacobian jac(6);
@@ -103,12 +105,24 @@ trajectory::Point CartesianServo::step(const Joints &ref, const Joints &measured
   Eigen::Matrix<double, 6, 1> dq = svd.matrixV() *
       (sigma.array() / (sigma.array().square() + .01*.01)).matrix().asDiagonal() *
       svd.matrixU().transpose() * desired;
-  double scale = std::max({1., twist.vel.Norm() / .36, twist.rot.Norm() / 1.});
-  for (size_t j = 0; j < 6; ++j)
-    scale = std::max(scale, std::abs(dq[j]) / vmax[j]);
+  double fraction = 1. / std::max({1., twist.vel.Norm() / .72, twist.rot.Norm() / 1.});
+  for (size_t j = 0; j < 6; ++j) {
+    // Leave room for the next step and braking even if feedback stops moving.
+    // Only the distance in the requested direction constrains this axis.
+    if (dq[j] == 0.)
+      continue;
+    const double direction = dq[j] > 0. ? 1. : -1.;
+    // Round the braking boundary toward the measurement.
+    const double bound = std::nextafter(measured[j] + direction * max_lead, measured[j]);
+    const double room = std::max(0., direction * (bound - ref[j]));
+    const double dv = amax[j] * dt;
+    // v*dt + v^2/(2*a) <= room, in a form stable near zero room.
+    const double braking_speed = 2. * amax[j] * room / (std::sqrt(dv*dv + 2.*amax[j]*room) + dv);
+    fraction = std::min(fraction, std::min(vmax[j], braking_speed) / std::abs(dq[j]));
+  }
   trajectory::Point next{};
   for (size_t j = 0; j < 6; ++j) {
-    next.acceleration[j] = std::clamp((dq[j]/scale - velocity[j])/dt, -amax[j], amax[j]);
+    next.acceleration[j] = std::clamp((dq[j]*fraction - velocity[j])/dt, -amax[j], amax[j]);
     next.velocity[j] = velocity[j] + next.acceleration[j]*dt;
     next.position[j] = ref[j] + next.velocity[j]*dt;
   }

@@ -51,4 +51,5 @@ CMAKE_BUILD_PARALLEL_LEVEL = "2"
 [pypi-dependencies]
 ruckig = "==0.19.4"
 scipy = ">=1.16, <2"
+pyzed = { url = "https://download.stereolabs.com/zedsdk/5.6/whl/linux_x86_64/pyzed-5.6-cp314-cp314-linux_x86_64.whl" }
 

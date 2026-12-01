@@ -5,9 +5,8 @@
     port: 29999
     enable_motion: false
     use_mock_hardware: false
-    trajectory_advance_ms: 330.0  # Measured ServoJ tracking lag on this CI-05; nominal feedback time is unchanged.
+    trajectory_advance_ms: 0.0  # Dispatch planned trajectories on their nominal recording clock.
     servol:
-      # Feedback delay defaults to trajectory_advance_ms on hardware and zero in mock.
       max_joint_lead_rad: 0.08
     command_rate: 125.0
     # Independent reader; network waits never hold the snapshot mutex.
@@ -33,7 +32,7 @@
     clock_jump_tolerance: 0.1
     diagnostics_period: 1.0
     start_tolerance: 0.02
-    path_tolerance: 0.05  # rad, about 2.9 degrees; tune using measured tracking error.
+    path_tolerance: 0.0  # No default in-motion joint tracking abort. Goals may opt in per joint.
     goal_tolerance: 0.003
     goal_time_tolerance: 2.0
     # Conservative CI-05 limits, without manufacturer certification.

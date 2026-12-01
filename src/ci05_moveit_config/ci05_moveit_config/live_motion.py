@@ -3,15 +3,14 @@ from moveit_msgs.msg import DisplayTrajectory, RobotTrajectory
 from scipy.interpolate import BPoly
 from scipy.spatial.transform import Rotation
 
+from ci05_pick_place.surface import Surface
 from ci05_pick_place.node import joint_trajectory, run_node
-from ci05_pick_place.planning import JOINTS, JOINT_SPEED, TCP_SPEED, auxiliary_timing
+from ci05_pick_place.planning import JOINTS, JOINT_SPEED, TCP_SPEED
 
 
 def test_motion(node, motion):
     model = node.planner
-    z = model.workspace.get('table_z')
-    if z is None:
-        raise ValueError('Teach the table first: reset_cube --teach')
+    z = Surface.from_workspace(model.workspace)
     js = node.sample('/joint_states')
     measured = dict(zip(js.name, js.position))
     q = np.array([measured[n] for n in JOINTS])
@@ -36,7 +35,7 @@ def test_motion(node, motion):
         if (np.linalg.norm(delta - nearest) > .0005
                 or Rotation.from_matrix(pose[:3, :3] @ start[:3, :3].T).magnitude() > .003):
             raise ValueError('Unexpected motion path')
-    path, times, v, a = auxiliary_timing((path, times, v, a))
+    path, times, v, a = model.execution_timing((path, times, v, a))
     trajectory = joint_trajectory(path, times, v, a)
     node.display.publish(DisplayTrajectory(trajectory_start=model.state(q, opening),
                          trajectory=[RobotTrajectory(joint_trajectory=trajectory)]))

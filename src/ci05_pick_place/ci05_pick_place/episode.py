@@ -6,22 +6,34 @@ import numpy as np
 from scipy.interpolate import BPoly
 
 from moveit_msgs.msg import DisplayTrajectory, RobotTrajectory
+from .surface import Surface
 from .detection import CUBE, TARGET
-from .node import MissingSurveyDetection, PickupPlanRejected, UnobservableCarry, WaitTimeout, joint_trajectory
+from .node import CUBE_GRASP_TARGET, MissingSurveyDetection, PickupPlanRejected, UnobservableCarry, WaitTimeout, joint_trajectory
 from .pilz import blend_radius, table_box, update_scene
-from .planning import JOINT_SPEED, TCP_SPEED, auxiliary_timing, neutral_wrist_pose, rotation, scale_timing
+from .planning import JOINT_SPEED, TCP_SPEED, neutral_wrist_pose, rotation
 from .random_start import base_edge_retreat, observation_start
 from .table_camera import cube_search_region, table_bounds
 from .views import camera_model, object_view, unoccluded, view_coverage
 from .recording import MAX_FRAME_AGE_MS, TRAINING_HZ, recording_path, record_episode
 
 
-PILZ_TIME_FACTOR = 0.5
-DEMO_PLAYBACK_RATE = 2.0
+RELEASE_CLEARANCE = .015
 
 
 class UnreachableDestination(ValueError):
     pass
+
+
+def placement_result(node, arrived, *, on_wait=None):
+    try:
+        center, angle = node.settled_pose('cube', arrived, on_wait=on_wait)
+        paper_center, paper_yaw = node.settled_pose('target', arrived, on_wait=on_wait)
+        local = rotation([0, 0, -paper_yaw]) @ (center - paper_center)
+        half_extent = CUBE / 2 * (abs(math.cos(angle-paper_yaw)) + abs(math.sin(angle-paper_yaw)))
+        inside = max(abs(local[:2])) + half_extent <= TARGET / 2
+        return 'success' if inside and abs(local[2] - CUBE / 2) <= .01 else 'failure'
+    except WaitTimeout:
+        return 'unknown'
 
 
 def at(xyz, orientation):
@@ -30,9 +42,20 @@ def at(xyz, orientation):
     return pose
 
 
+def grasp_orientation(tcp, yaw):
+    side = round((math.atan2(tcp[1, 0], tcp[0, 0]) - yaw) / (math.pi / 2))
+    return rotation([0, 0, yaw + side * math.pi / 2]) @ rotation([math.pi, 0, 0])
+
+
+def pickup_poses(cube, orientation, transit, *, grasp_z_offset=.007):
+    pick = at(cube + [0, 0, grasp_z_offset], orientation)
+    above = at(np.r_[cube[:2], max(transit + .080, pick[2, 3] + .060)], orientation)
+    return above, pick
+
+
 def release_pose(grasp, cube, target, angle):
     turn = rotation([0, 0, angle])
-    center = target + [0, 0, CUBE / 2 + .015]
+    center = target + [0, 0, CUBE / 2 + RELEASE_CLEARANCE]
     return at(center - turn @ (cube - grasp[:3, 3]), turn @ grasp[:3, :3])
 
 
@@ -65,12 +88,13 @@ def lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw,
     mount, intrinsics = camera_model(node)
     # One corner with portions of both adjoining paper edges gives a recognizable cue.
     edge = TARGET / 2
-    axes = rotation([0., 0., target_yaw])
+    surface = Surface.from_workspace(planner.workspace)
+    axes = surface.axes(target_yaw)
     patches = [target + np.array([[sx*x, sy*y, 0.] for x in (edge/2, edge)
                                   for y in (edge/2, edge)]) @ axes.T
                for sx in (-1, 1) for sy in (-1, 1)]
     vertices = np.array([[x, y, z] for x in (-.5, .5) for y in (-.5, .5) for z in (-.5, .5)]) * CUBE
-    held_cube = (vertices @ rotation([0., 0., yaw]).T + cube - grasp[:3, 3]) @ grasp[:3, :3]
+    held_cube = (vertices @ surface.axes(yaw).T + cube - grasp[:3, 3]) @ grasp[:3, :3]
 
     def visible(frames):
         camera = frames['gripper_tcp'] @ mount
@@ -102,9 +126,10 @@ def lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw,
             corner = waypoint[:3, 3]
             previous = clearance if retreat else grasp
             radius = blend_radius(previous[:3, 3], corner, approach[0][1][:3, 3])
-            turn = visible_turn_time(planner, motion, opening, corner, radius, visible)
+            timed = planner.execution_timing(motion)
+            turn = visible_turn_time(planner, timed, opening, corner, radius, visible)
             if turn is not None:
-                return motion, turn
+                return motion, timed, turn
     if planning_error is not None and not checked_motion:
         raise planning_error
     raise UnobservableCarry('No visible target corner before turning toward the target on the base-side retreat up to 300 mm high')
@@ -120,9 +145,7 @@ def survey(node, home, paper=True):
         target, target_yaw = node.observation('target') if paper else (cube_hint, None)
     except WaitTimeout as error:
         raise MissingSurveyDetection(f'Starting view: {error}') from error
-    floor = max(p.workspace['table_z'], cube_hint[2] - CUBE / 2)
-    if paper:
-        floor = max(floor, target[2])
+    floor = Surface.from_workspace(p.workspace)
     try:
         path = object_view(node, home, cube_hint, floor, 1.)
     except ValueError as error:
@@ -135,8 +158,7 @@ def survey(node, home, paper=True):
 
     q = node.joints()
     tcp = p.frames(q)[0]['gripper_tcp']
-    side = round((math.atan2(tcp[1, 0], tcp[0, 0]) - yaw) / (math.pi / 2))
-    orientation = rotation([0, 0, yaw + side * math.pi / 2]) @ rotation([math.pi, 0, 0])
+    orientation = grasp_orientation(tcp, yaw)
     if paper:
         start = p.frames(home)[0]['gripper_tcp']
         path = p.route(q, [('PTP', start)], floor, 1., home=home)
@@ -149,8 +171,7 @@ def survey(node, home, paper=True):
 
 def demonstrate(node, output=None):
     p = node.planner
-    if 'table_z' not in p.workspace:
-        raise ValueError('Teach the table first: reset_cube --teach')
+    Surface.from_workspace(p.workspace)
     if output:
         output = recording_path(output)
     home = node.joints()
@@ -184,22 +205,17 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
     """Plan pickup and transfer before starting the demonstration or reset."""
     p = node.planner
     pick_floor, place_floor = cube[2] - CUBE / 2, target[2]
-    transit = max(p.workspace['table_z'], pick_floor, place_floor)
-    floor = min(pick_floor, place_floor) - .0002
-    pick = at(cube + [0, 0, .007], orient)
-    above_pick = at(np.r_[cube[:2], max(transit + .080, pick[2, 3] + .060)], orient)
+    floor = Surface.from_workspace(p.workspace)
+    transit = max(floor.height(cube[:2]), floor.height(target[:2]), pick_floor, place_floor)
+    above_pick, pick = pickup_poses(cube, orient, transit)
     placing_on_target = target_yaw is not None
 
     def prepare(q, steps, opening, *, neutral_carry=False):
         path, times = p.route(q, steps, floor, opening)
-        if times is not None:
-            times = times * PILZ_TIME_FACTOR
         trajectory = p.cartesian_trajectory(path, JOINT_SPEED, TCP_SPEED, floor, opening, times,
                                             neutral_carry=neutral_carry)
-        p.check_work_surface(trajectory, opening, cube, target, transit)
-        if not placing_on_target:
-            return auxiliary_timing(trajectory)
-        return scale_timing(trajectory, DEMO_PLAYBACK_RATE)
+        p.check_work_surface(trajectory, opening, floor)
+        return trajectory
 
     start_q = node.joints()
     try:
@@ -213,7 +229,7 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
     if placing_on_target:
         offset = grasp[:3, :3].T @ (cube - grasp[:3, 3])
         try:
-            release = neutral_wrist_pose(p, grasp_q, target + [0., 0., CUBE / 2 + .015], grasp[:3, 2], offset)
+            release = neutral_wrist_pose(p, grasp_q, target + [0., 0., CUBE / 2 + RELEASE_CLEARANCE], grasp[:3, 2], offset)
         except ValueError as error:
             raise UnreachableDestination(f'Target release: {error}') from error
         delta = release[:3, :3] @ grasp[:3, :3].T
@@ -225,17 +241,20 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
     approach = [('LIN' if placing_on_target else 'PTP', above_place), ('LIN', release)]
     p.attach(grasp, cube, yaw)
     try:
+        p.check_carry_start(grasp_q, opening)
         if placing_on_target:
-            carry, turn = lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw,
+            carry_for_validation, carry, turn = lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw,
                                          transit, opening, approach)
         else:
-            carry = prepare(grasp_q, [('LIN', above_pick), *approach], opening)
+            carry_for_validation = prepare(grasp_q, [('LIN', above_pick), *approach], opening)
+            carry = p.execution_timing(carry_for_validation)
         up, next_view = preview_exit(node, carry[0][-1], release, above_place, target, yaw + turn_angle,
                                      floor, placing_on_target, known_paper)
     except ValueError as error:
         raise UnreachableDestination(str(error)) from error
     finally:
         p.attached = []
+    pick_motion = p.execution_timing(pick_motion)
     preview = [RobotTrajectory(joint_trajectory=joint_trajectory(*motion))
                for motion in (pick_motion, carry)]
     node.display.publish(DisplayTrajectory(trajectory_start=p.state(pick_motion[0][0], 1.), trajectory=preview))
@@ -251,16 +270,16 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
         node.get_logger().info(
             f'Grasp in base_link (mm): cube={(1000*cube).round(1)}, requested TCP={(1000*pick[:3, 3]).round(1)}, '
             f'measured TCP={(1000*measured_tcp).round(1)}, local surface={1000*pick_floor:.1f}, '
-            f'taught table={1000*p.workspace["table_z"]:.1f}')
-        node.grip('Grasp', 5900, pick_floor, lambda: node.check_start(grasp_q))
+            f'taught table={1000*floor.height(cube[:2]):.1f}')
+        node.grip('Grasp', CUBE_GRASP_TARGET, floor, lambda: node.check_start(grasp_q))
         node.event('grasp')
         actual_opening = node.opening()
         p.attach(grasp, cube, yaw)
         node.holding()
         if actual_opening != opening:
             try:
-                p.validate_motion(carry, actual_opening)
-                p.check_work_surface(carry, actual_opening, cube, target, transit)
+                p.validate_motion(carry_for_validation, actual_opening)
+                p.check_work_surface(carry_for_validation, actual_opening, floor)
             except ValueError as error:
                 raise ValueError(f'Carry rejected after grasp (jaw opening {actual_opening:.1%}): {error}') from error
         node.confirm('Carry')
@@ -269,7 +288,7 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
             node.event(f'planned_turn_offset_ns {round(turn * 1e9)}')
         node.event('carry_start')
         node.send_trajectory(*carry, stop_when=node.holding)
-        node.grip('Release', 0, place_floor, node.holding)
+        node.grip('Release', 0, floor, node.holding)
         node.event('release')
         node.event('task_end')
         p.place(target + [0, 0, CUBE / 2], yaw + turn_angle)
@@ -279,14 +298,6 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
             return next_view
         arrived = node.move('Inspect placement', up, *next_view, table=floor, opening=1.)
         node.event('inspection')
-        try:
-            center, angle = node.settled_pose('cube', arrived)
-            paper_center, paper_yaw = node.settled_pose('target', arrived)
-            local = rotation([0, 0, -paper_yaw]) @ (center - paper_center)
-            half_extent = CUBE / 2 * (abs(math.cos(angle-paper_yaw)) + abs(math.sin(angle-paper_yaw)))
-            inside = max(abs(local[:2])) + half_extent <= TARGET / 2
-            result = 'success' if inside and abs(local[2] - CUBE / 2) <= .01 else 'failure'
-        except WaitTimeout:
-            result = 'unknown'
+        result = placement_result(node, arrived)
         node.event('result ' + result)
         node.get_logger().info('Placement estimate: ' + result)

@@ -10,15 +10,22 @@ from scipy.spatial.transform import Rotation
 
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
+from rcl_interfaces.srv import GetParameters
 from geometry_msgs.msg import Pose
 from moveit_msgs.msg import AttachedCollisionObject, PlanningSceneComponents, RobotState, CollisionObject, Constraints, JointConstraint, MotionPlanRequest, MotionSequenceItem, MoveItErrorCodes, OrientationConstraint, PositionConstraint
 from moveit_msgs.srv import ApplyPlanningScene, GetMotionPlan, GetMotionSequence, GetStateValidity, GetPlanningScene
 from sensor_msgs.msg import JointState
 from shape_msgs.msg import SolidPrimitive
 
+from .surface import Surface, as_surface
 from .planning import JOINTS, JOINT_SPEED, TCP_SPEED, Planner
 from .detection import CUBE
 from .table_camera import TABLE_SIZE, edge_clearances, table_bounds
+
+
+# FCL treats touching solids as a collision. Inset only the attached cube's
+# support face by the existing tolerance of the full-size cube/plane check.
+CUBE_CONTACT_TOLERANCE = .0002
 
 
 def call(node, service, name, request):
@@ -37,11 +44,14 @@ def call(node, service, name, request):
 def table_box(x, y, z, yaw):
     table = CollisionObject(id='table', operation=CollisionObject.ADD)
     table.header.frame_id = 'base_link'
-    table.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[*TABLE_SIZE, .04])]
-    center = Pose()
-    center.orientation.z, center.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
-    center.position.x, center.position.y, center.position.z = x, y, z - .02
-    table.primitive_poses = [center]
+    plane = as_surface(z)
+    axes = plane.axes(yaw)
+    horizontal = Rotation.from_euler('z', yaw).as_matrix()[:2, :2]
+    corners = np.array([[-1,-1], [-1,1], [1,-1], [1,1]]) * (TABLE_SIZE / 2) @ horizontal.T
+    size = np.ptp(np.column_stack((corners, corners @ plane.slope)) @ axes[:, :2], axis=0)
+    table.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[*size, .04])]
+    top = np.array([x, y, plane.height([x, y])])
+    table.primitive_poses = [pose_msg(top - .02 * plane.normal, axes)]
     return table
 
 
@@ -53,7 +63,7 @@ def update_scene(node, table, objects):
         raise RuntimeError('Could not update the table')
 
 
-def motion_request(state, tcp, motion):
+def motion_request(state, tcp, motion, *, full_speed=True):
     pos = PositionConstraint(link_name='gripper_tcp', weight=1.)
     pos.header.frame_id = 'base_link'
     pos.constraint_region.primitives = [SolidPrimitive(type=SolidPrimitive.SPHERE, dimensions=[.0002])]
@@ -61,19 +71,27 @@ def motion_request(state, tcp, motion):
     rot = OrientationConstraint(header=pos.header, link_name=pos.link_name, orientation=tcp.orientation,
                                 absolute_x_axis_tolerance=.001, absolute_y_axis_tolerance=.001,
                                 absolute_z_axis_tolerance=.001, weight=1.)
+    velocity, acceleration = (.30, .25) if motion == 'LIN' else (.60, .35)
+    if full_speed:
+        velocity = acceleration = 1.
     req = MotionPlanRequest(pipeline_id='pilz', planner_id=motion, group_name='arm', start_state=state,
                             num_planning_attempts=1, allowed_planning_time=5.,
-                            max_velocity_scaling_factor=.30 if motion == 'LIN' else .60,
-                            max_acceleration_scaling_factor=.25 if motion == 'LIN' else .35)
+                            max_velocity_scaling_factor=velocity, max_acceleration_scaling_factor=acceleration)
     req.goal_constraints = [Constraints(position_constraints=[pos], orientation_constraints=[rot])]
     return req
 
 
-def plan_pose(node, state, tcp, motion, table, objects=()):
+def plan_pose(node, state, tcp, motion, table, objects=(), *, full_speed=True):
     update_scene(node, table, objects)
-    req = motion_request(state, tcp, motion)
-    response = call(node, GetMotionPlan, 'plan_kinematic_path',
-                    GetMotionPlan.Request(motion_plan_request=req)).motion_plan_response
+    # Some Cartesian paths exceed Pilz joint limits at full planning speed.
+    # A slower geometric seed still receives the same execution timing.
+    attempts = (True, False) if full_speed and motion == 'LIN' else (full_speed,)
+    for use_full_speed in attempts:
+        req = motion_request(state, tcp, motion, full_speed=use_full_speed)
+        response = call(node, GetMotionPlan, 'plan_kinematic_path',
+                        GetMotionPlan.Request(motion_plan_request=req)).motion_plan_response
+        if response.error_code.val != MoveItErrorCodes.FAILURE:
+            break
     if response.error_code.val != 1:
         raise ValueError(f'{motion} planning failed: {response.error_code.val} {response.error_code.message}')
     return response.trajectory.joint_trajectory
@@ -110,16 +128,27 @@ class PilzPlanner(Planner):
         self.client = client
         self.validity = client.create_client(GetStateValidity, 'check_state_validity')
         if not workspace.is_file():
-            raise ValueError('Teach the table first: reset_cube --teach')
+            raise ValueError('Teach the table footprint first: reset_cube --teach-footprint')
         self.workspace = json.loads(workspace.read_text())
-        self.table_center, self.table_half_size, self.table_yaw, self.table_axes = table_bounds(self.workspace)
+        self.table_center, self.table_half_size, self.table_yaw, self.table_axes = table_bounds(self.workspace, tcp_projection=True)
         self.attached = []
         self.objects = []
+
+    def load_execution_limits(self):
+        names = ['limits.max_velocity', 'limits.max_acceleration', 'limits.max_step', 'command_rate']
+        params = call(self.client, GetParameters, '/iimt_ros2_driver/get_parameters',
+                      GetParameters.Request(names=names)).values
+        velocity, acceleration, step = (np.asarray(p.double_array_value) for p in params[:3])
+        rate = params[3].double_value
+        if (any(v.shape != (6,) or not np.isfinite(v).all() or (v <= 0).any()
+                for v in (velocity, acceleration, step)) or not np.isfinite(rate) or rate <= 0):
+            raise ValueError('Invalid arm driver limits for trajectory timing')
+        self.execution_limits = np.minimum(velocity, step * rate), acceleration
 
     def check_footprint(self, xy, margin=0.):
         clearance = edge_clearances(xy, self.table_center, self.table_half_size, self.table_axes)
         if clearance.min() < margin:
-            raise ValueError('TCP path exceeds the calibrated table footprint: '
+            raise ValueError('TCP path exceeds the extended table footprint: '
                              f'base XY ({xy[0]:.3f}, {xy[1]:.3f}) m, '
                              f'edge clearance {clearance.min()*1000:.1f} mm, required {margin*1000:.1f} mm')
 
@@ -161,16 +190,18 @@ class PilzPlanner(Planner):
     def attach(self, tcp, center, yaw):
         cube = CollisionObject(id='ci05_episode_cube')
         cube.header.frame_id = 'gripper_tcp'
-        cube.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[CUBE] * 3)]
-        cube.primitive_poses = [pose_msg(tcp[:3, :3].T @ (center - tcp[:3, 3]),
-                                         tcp[:3, :3].T @ Rotation.from_euler('z', yaw).as_matrix())]
+        axes = Surface.from_workspace(self.workspace).axes(yaw)
+        box_center = center + axes[:, 2] * (CUBE_CONTACT_TOLERANCE / 2)
+        cube.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[CUBE, CUBE, CUBE - CUBE_CONTACT_TOLERANCE])]
+        cube.primitive_poses = [pose_msg(tcp[:3, :3].T @ (box_center - tcp[:3, 3]), tcp[:3, :3].T @ axes)]
         fingers = [name for name in self.geometry if name.startswith(('gripper_left_', 'gripper_right_'))]
         self.attached = [AttachedCollisionObject(link_name='gripper_tcp', object=cube, touch_links=fingers)]
 
     def place(self, center, yaw):
         cube = deepcopy(self.attached[0].object)
+        cube.primitives[0].dimensions = [CUBE] * 3
         cube.header.frame_id = 'base_link'
-        cube.primitive_poses = [pose_msg(center, Rotation.from_euler('z', yaw).as_matrix())]
+        cube.primitive_poses = [pose_msg(center, Surface.from_workspace(self.workspace).axes(yaw))]
         self.objects = [cube]
         self.attached = []
 
@@ -270,7 +301,14 @@ class PilzPlanner(Planner):
             self.client.get_logger().warning(f'PTP rejected: {error}. Trying LIN to the same pose.')
         return self.line(q, xyz, orientation, table, opening)
 
-    def check_work_surface(self, trajectory, opening, cube, target, transit):
+    def check_carry_start(self, q, opening):
+        request = GetStateValidity.Request(group_name='arm', robot_state=self.state(q, opening))
+        result = call(self.client, GetStateValidity, 'check_state_validity', request)
+        if not result.valid:
+            pairs = sorted({f'{c.contact_body_1} / {c.contact_body_2}' for c in result.contacts})
+            raise RuntimeError('Invalid carry start after grasp: ' + (', '.join(pairs) or 'no contacts reported'))
+
+    def check_work_surface(self, trajectory, opening, plane):
         q, times, v, a = trajectory
         curve = BPoly.from_derivatives(times, np.stack((q, v, a), axis=1))
         samples = np.union1d(times, np.linspace(0., times[-1], int(np.ceil(times[-1] / .04)) + 1))
@@ -279,19 +317,17 @@ class PilzPlanner(Planner):
             offset = np.array([box.position.x, box.position.y, box.position.z])
             r = box.orientation
             axes = Rotation.from_quat([r.x, r.y, r.z, r.w]).as_matrix()
+            # Recover the physical center for the full-size swept cube.
+            offset -= axes[:, 2] * (CUBE_CONTACT_TOLERANCE / 2)
         for joints in curve(samples):
             frames, _ = self.frames(joints, opening)
             tcp = frames['gripper_tcp']
-            height = transit
-            if np.linalg.norm(tcp[:2, 3] - cube[:2]) < .015:
-                height = cube[2] - CUBE / 2
-            elif np.linalg.norm(tcp[:2, 3] - target[:2]) < .015:
-                height = target[2]
-            if self.clearance(frames, height) < .005:
+            if self.clearance(frames, plane) < .005:
                 raise ValueError('Insufficient table clearance')
             if self.attached:
-                bottom = tcp[2, 3] + tcp[2, :3] @ offset - CUBE / 2 * np.abs(tcp[2, :3] @ axes).sum()
-                if bottom < height - .0002:
+                center = tcp[:3, 3] + tcp[:3, :3] @ offset
+                extent = CUBE / 2 * np.abs(plane.normal @ tcp[:3, :3] @ axes).sum()
+                if plane.distance(center) - extent < -CUBE_CONTACT_TOLERANCE:
                     raise ValueError('Insufficient cube clearance')
 
     def cartesian_trajectory(self, path, joint_speed, tcp_speed, table, opening, knot_times=None, *, neutral_carry=False):

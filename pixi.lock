@@ -668,6 +668,7 @@ environments:
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-yaml-cpp-vendor-9.2.1-np2py314h53a0733_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-zenoh-cpp-vendor-0.10.6-np2py314hc614d3d_30.conda
       - conda: https://prefix.dev/robostack-lyrical/linux-64/ros2-zstd-cmake-module-0.33.4-np2py314h53a0733_30.conda
+      - pypi: direct+https://download.stereolabs.com/zedsdk/5.6/whl/linux_x86_64/pyzed-5.6-cp314-cp314-linux_x86_64.whl
       - pypi: https://files.pythonhosted.org/packages/6b/89/2a844506d49651e9aa1af6ef95b6bd8031cb1d5a4375edec6155037e04cf/scipy-1.18.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
       - pypi: https://files.pythonhosted.org/packages/c3/78/3dc19956097ac690f885e4d8e979f3905977ff546f6bdb7386d73e3f31f8/ruckig-0.19.4-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
 packages:
@@ -12385,6 +12386,14 @@ packages:
   run_exports: {}
   size: 28921
   timestamp: 1792753650304
+- pypi: direct+https://download.stereolabs.com/zedsdk/5.6/whl/linux_x86_64/pyzed-5.6-cp314-cp314-linux_x86_64.whl
+  name: pyzed
+  version: '5.6'
+  requires_dist:
+  - numpy>=1.25,<3.0
+  - opencv-python ; extra == 'sample'
+  - pyopengl ; extra == 'sample'
+  requires_python: '>=3.8'
 - pypi: https://files.pythonhosted.org/packages/6b/89/2a844506d49651e9aa1af6ef95b6bd8031cb1d5a4375edec6155037e04cf/scipy-1.18.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
   name: scipy
   version: 1.18.1

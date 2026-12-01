@@ -9,22 +9,36 @@ Run these commands from the repository root. For commands starting with `ros2`, 
 
 ## Bringup and Foxglove
 
-Start the arm, gripper, D405, cube and target detection, MoveIt and Foxglove Bridge together:
+Start the arm, gripper, configured wrist camera, MoveIt and Foxglove Bridge together:
 
 ```bash
 pixi run ros2 launch ci05_moveit_config bringup.launch.py enable_motion:=true
 ```
 
-Omit `enable_motion:=true` for observation only. For mock drivers without a USB camera, use `mode:=mock camera:=false`. Start one bringup per robot.
+For observation only, omit `enable_motion:=true`. For mock drivers without a USB camera, use `mode:=mock camera:=false`. For ServoL collection, teleop or policy execution, start the following **instead** once the table has been taught:
+
+```bash
+pixi run ros2 launch ci05_moveit_config bringup.launch.py enable_motion:=true enable_servol:=true
+```
+
+Use one bringup per robot. Stop the observation launch and any standalone camera, bridge or driver before switching modes. Duplicate drivers publish conflicting motion diagnostics and can hold the gripper serial port.
+
+The installed mount uses the ZED 2i. Its 2026-12-01 ChArUco calibration is in `ci05_manipulator/config/mount.yaml`. The left rectified image is `/zed/left/image_rect_color`, and the matching TF frame is `zed_left_rectified_optical_frame`. The table calibration, detector, experts, dataset recorders and VLA use the ZED streams. The episode exporter also reads existing D405 recordings.
+
+On the Ubuntu 24.04 CUDA 12 laptop, install the native Stereolabs SDK with `bash tools/install-zed-sdk.sh`. Pixi installs its matching PyZED wheel and activates the native libraries. The desktop user needs read/write access to the ZED camera and its USB/HID controller. The first NEURAL run may take longer while TensorRT prepares the model.
+
+Bringup starts `/zed_stereo_depth` from the `ci05_manipulator` package. For a camera-only session, run `pixi run ros2 run ci05_manipulator zed_depth_ros` with the device free. The default SDK backend publishes synchronized rectified RGB, camera intrinsics and NEURAL optical depth at 640 × 360 from HD720 at 15 Hz. Use Foxglove Image panels on `/zed/left/image_rect_color` and `/zed/depth/color`. For processing use `/zed/depth/image` (32FC1, meters, NaN for missing depth) and `/zed/left/camera_info`. The OpenCV backend remains selectable with `--ros-args -p depth_backend:=sgbm`.
+
+The SDK backend applies and reads back the lab capture profile on opening the camera. Exposure is 48 and gain is 27 in ZED SDK units, white balance is 4700 K, gamma is 1 and sharpness is 0. Both automatic controls, ISP contrast enhancement, self-calibration on open, depth stabilization and hole filling are off. Both confidence thresholds are 100 and saturated-pixel removal is off. Depth comes from the NEURAL stereo model running in FP16 on the GPU. Its internal processing and stereo rectification are part of the depth pipeline.
 
 In Foxglove, open a **Foxglove WebSocket** connection to `ws://localhost:8765`, or use the bringup computer's LAN address from another machine. In the **3D** panel choose `base_link` as the display frame, add a URDF layer sourced from `/robot_description`, and enable:
 
-- `/ci05_workspace/markers` for the calibrated table outline and live TCP projection. In a 3D panel select `base_link` as the display frame. Green is inside, red is outside.
-- `/camera/d405/depth/color/points` for the wrist point cloud.
+- `/ci05_workspace/markers` for the physical tabletop outline (cyan), permitted TCP projection (orange), and measured TCP projection. In a 3D panel select `base_link` as the display frame. The point is green inside the orange rectangle and red outside.
+- `/zed/points` for the ZED wrist point cloud. Select the `rgb` field for camera colors. The D405 publishes its cloud on `/camera/d405/depth/color/points`.
 - `/ci05_vision/cube` and `/ci05_vision/target` for the detected poses.
 - `/planned_tcp_path` for the latest planned TCP route.
 
-Use **Image** panels for `/camera/d405/color/image_raw` and `/camera/d405/aligned_depth_to_color/image_raw`. The bridge also exposes TF, joint states, diagnostics and native MoveIt topics. The D405 streams at 640 × 480 and 30 Hz. The wrist mount transform is nominal.
+The bridge also exposes TF, joint states, diagnostics and native MoveIt topics.
 
 ## Offline Pilz preview
 
@@ -49,9 +63,9 @@ With the combined bringup running, the table calibrated, and empty jaws, run `pi
 
 ## Cube and target detection
 
-Place the 40 mm red cube and the [printed target](docs/cube-target-a4.pdf) (90 mm inner side) on a level table. Aim the camera at the top face of the cube and the black target border. Detection uses color, aligned depth and TF at image time. For the initial approach, `/ci05_vision/approach_center` gives the median 3D point of the largest red region whose 3D center is compatible with the taught tabletop, shifted down by half the cube height. The close-range cube pose and the target pose require consistent measurements in at least 6 of the last 10 frames. The stamped poses in `base_link` give the cube center (`/ci05_vision/cube`) and paper center (`/ci05_vision/target`). Square yaw is defined modulo 90°. Publication stops when detection is lost. Use the message timestamp for freshness.
+Place the 40 mm red cube and the [printed target](docs/cube-target-a4.pdf) (90 mm inner side) on the calibrated tabletop. Aim the camera at the top face of the cube and the black target border. Detection uses color, aligned depth and TF at image time. For the initial approach, `/ci05_vision/approach_center` gives the median 3D point of the largest red region whose 3D center is compatible with the taught tabletop, shifted down by half the cube height. The close-range cube pose and the target pose require consistent measurements in at least 6 of the last 10 frames. The stamped poses in `base_link` give the cube center (`/ci05_vision/cube`) and paper center (`/ci05_vision/target`). Square yaw is defined modulo 90°. Publication stops when detection is lost. Use the message timestamp for freshness.
 
-Task motions and live motion tests keep the planned gripper TCP inside the calibrated tabletop footprint in XY, including the interpolated path between waypoints. Start with the TCP over the table.
+The permitted TCP projection extends 50 mm beyond each calibrated table edge along the table axes. Task motions and live motion tests check the interpolated path against this rectangle. Object placement and detection use the physical tabletop.
 
 The ROS arm model and trajectory driver limit wrist roll (`joint6`) to ±90° from its joint zero.
 
@@ -65,7 +79,7 @@ ros2 run ci05_pick_place pick_place
 
 Start with empty jaws and both the red cube and the paper target visible. Keep the scene fixed throughout the survey and demonstration. The node saves the target position from the starting pose, visits the cube for a close-range observation, and returns directly to the original joint pose. It plans and previews pickup, lift and placement in Foxglove before starting the demonstration.
 
-After grasp the TCP rises 40 mm (at least 50 mm above the transit plane) and joint6 unwinds to zero. To uncover the target the TCP then moves back toward the table edge nearest the base while continuing to rise. Each additional 20 mm of height adds up to 20 mm of retreat, clipped to leave 50 mm of edge clearance. The planner tries increasing heights up to 300 mm above the transit plane. Lift, retreat, approach to the target and descent form one blended trajectory with joint6 held at zero after the initial lift. At entry to the blend toward the target, the wrist camera must already have seen a target corner and parts of both adjoining edges for 250 ms, clear of the jaws and held cube. This test uses the final commanded trajectory and covers one 10 Hz decision interval plus a 150 ms frame age. If the target cannot be revealed on a feasible path, the task skips that layout before recording. Pickup TCP height is 7 mm above the refined cube center. Near the cube and paper the planner checks their locally measured surfaces, and uses the higher transit surface between them. A random reset destination has no local height measurement, so it uses the higher of the taught tabletop and the source surface. Collision checks after grasp use the same table as pickup planning. Both tasks release 15 mm above the surface. The demonstration inspects the destination. Reset picks from the refined view, transfers directly to its sampled destination and retracts vertically. Confirmations affect pauses only. Contact, collision, surface and measured jaw-width checks apply during transfer.
+After grasp the TCP rises 40 mm (at least 50 mm above the transit plane) and joint6 unwinds to zero. To uncover the target the TCP then moves back toward the table edge nearest the base while continuing to rise. Each additional 20 mm of height adds up to 20 mm of retreat, clipped to leave 50 mm of edge clearance. The planner tries increasing heights up to 300 mm above the transit plane. Lift, retreat, approach to the target and descent form one blended trajectory with joint6 held at zero after the initial lift. At entry to the blend toward the target, the wrist camera must already have seen a target corner and parts of both adjoining edges for 250 ms, clear of the jaws and held cube. This test uses the final commanded trajectory and covers one 10 Hz decision interval plus a 150 ms frame age. If the target cannot be revealed on a feasible path, the task skips that layout before recording. Pickup TCP height is 7 mm above the refined cube center. The collision box and clearance checks follow the three-corner plane throughout the path. Reset samples the destination height on that plane at its new XY. For MoveIt the attached cube’s bottom face is inset by 0.2 mm so resting contact permits lift-off. A separate path check uses the full 40 mm cube. Both tasks aim to release with the cube bottom 15 mm above the destination. The demonstration inspects the destination. Reset picks from the refined view, transfers directly to its sampled destination and retracts vertically. Confirmations affect pauses only. Contact, collision, surface and measured jaw-width checks apply during transfer.
 
 To save an episode from the project directory:
 
@@ -82,9 +96,9 @@ Export a new-format recording to an unused directory:
 pixi run ros2 run ci05_pick_place export_episode recordings/episode_003 training/episode_003
 ```
 
-Each row in `steps.npz` contains decision time, RGB timestamps and validity, measured arm and gripper positions, and seven actions. Arm and gripper samples are selected independently by receipt time at the same decision grid, with measurement timestamps and freshness masks for each stream. The full field list and validation example are in the [simulator recording contract](docs/README-sim-trajectories.md). Load the RGB PNG named by `receipt_ns`. At time t the exporter selects the last frame received by t. At the default 10 Hz it evaluates nominal joint trajectories at t and t + 100 ms using each driver's UUID-matched nominal start, then computes the relative transform in the starting TCP frame. Action columns are translation (m), rotation vector (rad) and desired gripper closure at the end of the interval (0 open, 1 close). Endpoints are held between trajectories. ServoJ lookahead is applied by the driver. Rows with negative frame age or age above `--max-age-ms` (default 150) have `valid=False`. Train on reviewed successful episodes and chunks containing only valid rows. `episode.json` contains phase times, task text and the detector's result. Older bags lack the nominal trajectory origin and are rejected by this exporter.
+Each row in `steps.npz` contains decision time, RGB timestamps and validity, measured arm and gripper positions, and seven actions. Arm and gripper samples are selected independently by receipt time at the same decision grid, with measurement timestamps and freshness masks for each stream. The full field list and validation example are in the [simulator recording contract](docs/README-sim-trajectories.md). Load the RGB PNG named by `receipt_ns`. At time t the exporter selects the last frame received by t. At the default 10 Hz it evaluates nominal joint trajectories at t and t + 100 ms using each driver's UUID-matched nominal start, then computes the relative transform in the starting TCP frame. Action columns are translation (m), rotation vector (rad) and desired gripper closure at the end of the interval (0 open, 1 close). Endpoints are held between trajectories. New recordings use zero trajectory advance. Each bag supplies its own nominal start for export, including recordings collected with 330 ms of advance. Rows with negative frame age or age above `--max-age-ms` (default 150) have `valid=False`. Train on reviewed successful episodes and chunks containing only valid rows. `episode.json` contains phase times, task text and the detector's result. Planned bags that lack the nominal trajectory origin cannot be exported.
 
-The base timing profile limits joint speed to 18 degrees/s, acceleration to 25 degrees/s², jerk to 120 degrees/s³, and TCP speed to 180 mm/s. During pick_place, the arm uses 2× playback from the initial approach to the cube through placement on the target, with or without recording. Pick and carry use half the nominal Pilz duration for base retiming. Their resulting bounds are 36 degrees/s, 100 degrees/s², 960 degrees/s³, and 360 mm/s at the TCP. Survey, return to start, post-release inspection, random start, all reset motions and the live motion tests use up to 4× playback. Joint acceleration and jerk are bounded at 100 degrees/s² and 960 degrees/s³ for both profiles. The gripper opens and closes at 100% speed with a 20% torque setting. MoveIt checks the retimed path against the scene. The operator checks unmodeled objects in the workspace.
+All planned arm movements use the same execution profile, including reset, random start, the survey, recorded pickup and carry, placement inspection and the live motion tests. Pilz starts at 100% velocity and acceleration scaling. Each collision-checked path is retimed against the running driver's joint velocity, acceleration and step limits, with a TCP ceiling of 720 mm/s and a joint jerk ceiling of 7680 degrees/s³. Short moves may finish before reaching cruise speed. The target visibility window and the recorded turn timestamp use the final carry timing. Gripper speed is 100% with a 20% torque setting.
 
 ### Continuous collection
 
@@ -101,10 +115,12 @@ Each cycle resets the cube from the current view, executes the random start alre
 Stand facing a long edge. Place the target cut along the dashed 106 mm square at the far-left corner, with the two paper edges flush with the table edges. With `detect` running, point the wrist camera at the entire target and the surrounding table edges. Hold it still and confirm:
 
 ```bash
-ros2 run ci05_pick_place reset_cube --teach
+ros2 run ci05_pick_place reset_cube --teach-footprint
 ```
 
-The detected square gives the corner orientation and height. Depth around its four sides identifies the two inward directions. The tabletop measures 1.22 × 0.62 m. The 50 mm center-to-edge margin leaves 1.12 × 0.52 m for sampling cube centers. The placement planner checks reachability for each candidate. Calibration is saved in `~/.config/ci05_pick_place/workspace.json` (or under `XDG_CONFIG_HOME`). Repeat if the work surface or robot base moves.
+The detected square and surrounding depth establish the XY footprint. Teaching the footprint again clears the previous plane. Depth around its four sides identifies the two inward directions. The tabletop measures 1.22 × 0.62 m. The 50 mm center-to-edge margin leaves 1.12 × 0.52 m for sampling cube centers. The placement planner checks reachability for each candidate. Calibration is saved in `~/.config/ci05_pick_place/workspace.json` (or under `XDG_CONFIG_HOME`). Repeat if the work surface or robot base moves.
+
+With the XY footprint taught, run `ros2 run ci05_pick_place reset_cube --teach` to fit a tabletop plane. Print the [A4 ChArUco board](docs/charuco-a4.pdf) at 100% scale and check that one square measures 35 mm. Lay the whole sheet flat near each of three distinct corners. The board center supplies the sample point, so its edges can sit back from the corner. Aim the wrist camera manually, keep a similar orientation at each corner and answer `y` when stationary. The script measures 12 fresh RGB poses per corner using image-time TF. A failed measurement can be retried in place. The measured plane is saved in `table_plane` and shown as the cyan outline in Foxglove after the marker node loads this version. Use `ros2 run ci05_pick_place reset_cube --check-plane` at the unused fourth corner for an independent signed height residual. The RGB target projection, MoveIt collision box, link and cube clearance checks, ServoL driver and safety layer use this plane across the XY footprint. Restart bringup after calibration to reload the ServoL workspace.
 
 Keep the combined bringup running for reset and random start. After recording a successful pick-and-place episode, aim the camera at the cube and run:
 
@@ -124,13 +140,13 @@ ros2 run ci05_pick_place random_start
 
 Confirm `Start?` to move once, or pass `-y`. If the TCP starts below 130 mm above the tabletop, it rises to that height and moves toward the calibrated edge nearest the robot base in a single linear segment. The nominal sideways displacement is 80 mm, with 140 mm and 40 mm alternatives. Travel toward the edge is limited to leave 50 mm of clearance. The retreat ends with the tool axis at its initial inclination and wrist roll (joint6) at zero within 0.003 rad. The subsequent camera-view move may use wrist roll again.
 
-The command uses the saved table calibration, the D405 color intrinsics and the wrist mount TF. It samples camera poses 0.50–0.70 m above the tabletop and accepts reachable paths with at least half the calibrated surface projected into the usable image area. The lower quarter of the image is reserved for the jaws. Known cube positions and currently available target positions must also project into the usable image clear of the fingers. The cube pose used to plan this view is confirmed by the detector in the subsequent survey. The command moves only the arm.
+The command uses the saved table calibration, the rectified ZED left-camera intrinsics and the wrist mount TF. It scales the sampled camera height to the table dimensions and the usable field of view, then checks that at least half the calibrated surface projects into the usable area at the planned endpoint. The lower quarter of the image is reserved for the jaws. Known cube positions and currently available target positions must also project into the usable image clear of the fingers. The cube pose used to plan this view is confirmed by the detector in the subsequent survey. The command moves only the arm.
 
 ## Wrist model
 
 The connector seats 5.78 mm over the flange. The metal spacer is 12.6 mm thick with an assumed diameter of 75 mm. The gripper base is 57.51 mm from the flange face and rotated through 90°. See [mount.yaml](src/ci05_manipulator/config/mount.yaml).
 
-The D405 faces the fingers. Its screw line is 27.6 mm above the top reinforcement plane. Seen from the screw heads, the midpoint is 0.69 mm left of center. [Camera pose](src/ci05_manipulator/config/d405_preview.urdf) · [Assembly preview](docs/d405-preview.png)
+The ZED left optical frame is mounted to the flange using the hand-eye calibration in `mount.yaml`. The rectified image and depth share the `zed_left_rectified_optical_frame` transform.
 
 Verify the seating and TCP for motion planning. Gripper kinematics and camera pose are approximate. Isaac physics has yet to be validated.
 
@@ -179,15 +195,87 @@ def publish_arm_step(action, decision_stamp):
 
 The seventh action value is the separate gripper command. Octo inference and jaw commands are owned by the policy client.
 
-The safety node starts the stream from measured TCP at or before the decision. Consecutive deltas accumulate from the last controller-acknowledged target (`/iimt_ros2_driver/servol_accepted`), which preserves nominal trajectory increments while the joints catch up. A gap over 150 ms or a missing acknowledgment starts the next delta from feedback. Target lead over measured TCP is limited to 36 mm and 0.1 rad before clipping XY in the calibrated table axes and clamping Z above the taught surface. Its default inset is 5 mm at the edges and above the surface. Both nodes load the same calibration at launch. A new table teaching takes effect after relaunch. Commands and their reference poses each have a 150 ms freshness limit. Duplicate commands do not refresh the target.
+The safety node starts the stream from measured TCP at or before the decision. Consecutive deltas accumulate from the last controller-acknowledged target (`/iimt_ros2_driver/servol_accepted`), which preserves nominal trajectory increments while the joints catch up. A gap over 150 ms or a missing acknowledgment starts the next delta from feedback. Target lead over measured TCP is limited to 72 mm and 0.1 rad before clipping XY in the calibrated table axes and clamping Z above the taught surface. The driver enforces the 50 mm XY extension. The safety node clips target commands 5 mm inside that limit by default (45 mm beyond the physical edge) and at least 5 mm above the taught surface. Both nodes load the same calibration at launch. A new table teaching takes effect after relaunch. Commands and their reference poses each have a 150 ms freshness limit. Duplicate commands do not refresh the target.
 
-The driver interpolates each accepted Cartesian reference over 100 ms and resolves velocity with a damped URDF Jacobian for `gripper_tcp` at the ServoJ command rate (125 Hz by default). It limits joint velocity, acceleration, position and step, checks measured TCP and the swept commanded joint step against the calibrated table, and monitors tracking error and singularity. Running trajectories and ServoL have exclusive use of the arm. Expiring the 200 ms command watchdog invokes the driver's Stop/Clear path.
+The driver interpolates each accepted Cartesian reference over 100 ms and resolves velocity with a damped URDF Jacobian for `gripper_tcp` at the ServoJ command rate (125 Hz by default). It limits joint velocity, acceleration, position and step, checks measured TCP and the swept commanded joint step against the calibrated table, and checks for singularities. Running trajectories and ServoL have exclusive use of the arm. The 200 ms command watchdog ends the stream. If recent joint feedback shows at least 100 ms at rest, the commanded velocity is settled, and all potentially outstanding ServoJ positions match the measured joints within 0.0005 rad or the tighter configured goal tolerance, the driver goes idle. The next fresh target starts from measured feedback. A timeout with motion or insufficient evidence of standstill invokes SDK Stop/Clear. A failed Stop or Clear latches a driver fault.
 
-For each joint feedback sample, the driver compares the measured angle with the last ServoJ command sent at or before the sample receive time minus `servol.feedback_delay_ms`. At stream start the reference is the measured starting angle. The delay defaults to the measured ServoJ lag from `trajectory_advance_ms` on hardware (330 ms on this arm). The immediate mock defaults to zero. VLA commands are dispatched as they arrive. A delayed tracking error over 0.05 rad or a proposed command more than `servol.max_joint_lead_rad` (0.08 rad) from the measured joint position stops the stream. The driver diagnostics report the selected delay and lead limit.
+ServoL uses the latest measured joints. The differential IK slows the command stream as its lead approaches 0.08 rad (`servol.max_joint_lead_rad`) and resumes advancing as feedback catches up. A joint tracking difference during streaming does not trigger Stop/Clear. For the idle watchdog it checks the latest command and any recent setpoints that measured feedback has yet to confirm in order. Planned joint trajectories also run without a default in-motion tracking abort (`path_tolerance: 0.0`). ROS action clients may request a positive path tolerance per joint. The driver confirms a stationary endpoint within the goal tolerance before reporting success. The separate `trajectory_advance_ms` setting defaults to zero on this arm.
 
 On a mock replay of hardware episode 001, all 233 recorded expert arm commands passed the filter. With the original Cartesian deltas at 10 Hz and scale 1, sampled TCP position error relative to the nominal demonstration was 0.34 mm median and 1.94 mm maximum. This replay exercised arm motion with no object physics.
 
 This workspace guard covers the TCP point. Finger, cube and arm-link collision geometry and physical stopping distance lie outside its scope. Hardware tracking delay and stopping distance require measurement on the installed arm.
+
+### ServoL pick-and-place expert
+
+Start from the demonstration view with open, empty jaws and a stationary, visible cube. Use the hardware bringup with `enable_servol:=true enable_motion:=true` and the taught table. Keep the VLA provider and teleop closed. Start one expert episode from a second terminal.
+
+```bash
+pixi run ros2 run ci05_pick_place servol_expert
+```
+
+Confirm once, or pass `-y` to start immediately. The expert aims the wrist camera at the cube and checks each fresh detection against the camera pose at image time. A centered view of the upper face from 290–350 mm triggers the grasp approach immediately, including while the camera is moving toward its nominal 320 mm view. If the measurement is missing, the expert waits at the nominal view. The open jaws align as the arm descends. The close-view estimate supplies the cube center and yaw. The measured tabletop plane supplies the jaw clearance at that XY. The TCP goal allows 5 mm of clearance over that surface throughout jaw closure plus 1 mm for settling. The calibrated TCP workspace guard also applies. Before closing, the expert requires three consecutive measured poses within 1 mm of the grasp point.
+
+After confirmed contact the expert retreats toward the table edge nearest the base with the optical axis pointing down. The search view is 540 mm above the table and normally at least 160 mm toward the base from the table center. For a grasp already near that edge, the expert aims for another 80 mm of TCP retreat when space permits. The planned search endpoint keeps the TCP and camera at least 50 mm inside that edge. During the search, upward TCP commands are limited to 8 mm per 100 ms. Lateral travel and rotation increase smoothly as the lowest corner of the held cube clears the table. The expert starts the transfer as soon as a fresh RGB-D target pose on `/ci05_vision/target` shows the whole printed target from above. It checks the four outer corners against the usable image and the projected silhouettes of the jaws and held cube at the image timestamp. Near the base-side view, a partial white cluster on `/ci05_vision/target_center` can trigger one camera adjustment. Placement starts only after the full target is confirmed. If that detection is still missing, the expert holds for up to three seconds and exits with the jaws closed. During transfer it turns joint6 toward zero and descends as the cube approaches the target center. The jaws open once measured feedback confirms the release pose.
+
+The expert publishes local TCP increments on `/vla/tcp_delta` at up to 10 Hz. Each step advances from the last acknowledged reference, with limits of 72 mm and 0.1 rad per 100 ms. Measured TCP feedback controls approach height and confirms arrival. The driver and table guard also limit motion. Position gains default to `--kp 2.5 --ki 0 --kd 0.05`. The rotation gains inherit these values and can be overridden with `--rot-kp`, `--rot-ki` and `--rot-kd`. During jaw motion and while waiting for a detection, the expert periodically sends an acknowledged zero increment to hold position.
+
+```bash
+pixi run python tests/ros_servol_expert.py
+```
+
+### Collect ServoL demonstrations
+
+Run the combined hardware bringup with `enable_servol:=true enable_motion:=true`, camera and planning enabled. From a second terminal start the collection loop.
+
+```bash
+pixi run ros2 run ci05_pick_place collect_servol
+```
+
+Each iteration runs `reset_cube -y`, then `random_start -y`, then the ServoL expert. The expert can aim the camera from the coarse approach center in the starting view. A fresh close-view cube detection supplies the position and yaw for grasping. If both starting detections are missing, the collector tries one more random view before opening the recording. Pass a directory as the positional argument to override `recordings_servol`. Ctrl+C interrupts collection. An execution error stops the loop and preserves an unfinished bag with the `.partial` suffix. Completed episodes are inspected from the view where the full target was visible, using fresh cube and target detections after release. Verified successes use `episode_NNN`. A known miss uses `.failure` and an inconclusive inspection uses `.unknown`. All four names reserve the episode number.
+
+```bash
+pixi run ros2 run ci05_pick_place export_episode recordings_servol/episode_001 exports_servol/episode_001
+```
+
+The training interval starts after the close cube observation and ends at confirmed opening. The recorder retains a priming sample per observation stream for the first decision. It records wrist RGB, arm and gripper feedback, gripper commands, requested TCP deltas, accepted TCP targets, measured TCP and driver joint setpoints. The exporter samples the last dispatched setpoint at each grid boundary on its SDK command timestamp and computes local TCP deltas by forward kinematics. The gripper label uses the issued command. RGB and joint observations use causal receipt times on the same 10 Hz grid as planned demonstrations.
+
+ServoL exports add a boolean `action_valid` mask. It excludes intervals overlapping a stationary wait for a target detection or missing command coverage. The time grid and real jaw motion are preserved. TurboVLA and Octo apply this mask to training targets, including future actions in a chunk. Use separate output roots for planned and ServoL batches that share episode numbers.
+
+### TurboVLA policy provider
+
+Start the CI-05 TurboVLA checkpoint in preview from this directory. It uses a wrist RGB image, six measured arm joint angles and measured gripper feedback with a freshness flag. The preview topics and the operator-controlled `execute:=true` option are shared with the Octo provider below. The laptop’s separate `../turbo_ci05/` workspace contains the worker, base weights, checkpoints and its own README. The ROS repository contains the provider and launcher.
+
+```bash
+pixi run ros2 run ci05_pick_place vla_provider --ros-args -p backend:=turbo \
+  -p run_dir:="$PWD/../turbo_ci05/runs/2026-11-30_real_servol_all"
+```
+
+This example selects the real ServoL run trained with the D405 camera. Its closed-loop performance with the ZED needs a separate evaluation. Omitting `run_dir` selects `checkpoint.pt` directly under `model_dir`, which defaults to `../turbo_ci05`.
+
+### Octo policy provider
+
+From this repository, start the provider alongside the ZED camera. Its default preview mode publishes predicted local TCP steps and raw jaw targets on private topics. The first startup on this laptop takes about 13 seconds to load the checkpoint and compile GPU inference.
+
+```bash
+pixi run ros2 run ci05_pick_place vla_provider
+# In another terminal
+pixi run ros2 topic hz /vla_provider/tcp_delta
+pixi run ros2 topic echo /vla_provider/gripper_target
+```
+
+The policy uses wrist RGB from `/zed/left/image_rect_color` and the fixed pick-and-place instruction from training. It requests reliable RGB delivery when the camera offers it and supports best-effort replay publishers. At up to 10 Hz it selects the latest frames received by the decision time and by the time 100 ms earlier, converts to RGB8 and resizes to 128 × 128 with area interpolation. It runs the local `../octo_ci05_head/transitions/checkpoint` predictor with its saved translation scale and publishes the first of four predicted steps. A slow inference never queues extra decisions. A repeated or stale image window produces no command. Each TCP step retains the decision timestamp and expires if the decision or newest image is over 150 ms old.
+
+For closed-loop execution, start ServoL bringup with motion enabled and the calibrated table, place the robot in the demonstration starting view with empty open jaws, and close the keyboard teleop and preview provider. Run:
+
+```bash
+pixi run ros2 run ci05_pick_place vla_provider --ros-args -p execute:=true
+```
+
+The arm commands use `/vla/tcp_delta` through the table guard. Two consecutive matching jaw predictions and a matching controller acceptance allow a jaw command (0 open, 5900 grasp). The provider checks driver status and waits for an idle gripper before switching. Missing fresh RGB pauses publication. New valid windows resume it. Ctrl+C ends the provider. When the arm command stream ends, the arm watchdog expires and the gripper retains its last command. The provider has no task-success detector.
+
+Octo/JAX runs in a separate persistent Python process. Set `OCTO_RUNTIME` to an installed Octo runtime with `env/bin/python`; the launcher's historical default of `/tmp/ci05-octo` is temporary and can disappear after reboot. Set the ROS parameters `octo_python`, `model_dir` (contains the offline `predict.py`) and `run_dir` (contains `checkpoint/` and `translation_scale.json`) for another installation. A replacement Python launcher must provide the trained predictor's Octo, JAX, Flax and tokenizer dependencies independently of ROS. To exercise preview and execution with recorded wrist frames and mock drivers, run `pixi run python tests/ros_servol_smoke.py --octo`.
+
+To check whether the policy steers toward the cube before trying a new checkpoint, run `pixi run tools/octo-python tools/check_octo_approach.py`. It uses the training cache and holdout split, the deployed first-step sampler, and the checkpoint's translation scale. It compares lateral TCP translation against expert actions on natural images and tests paired horizontal cube shifts on the mat. The CI-05 camera's right axis is approximately TCP −Y. The synthetic shifts measure image sensitivity; the natural-image comparison measures expert agreement.
 
 ### Keyboard teleoperation
 

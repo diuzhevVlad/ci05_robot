@@ -9,6 +9,8 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 
+from .surface import Surface
+from .motion_limits import MAX_TCP_SPEED, SERVO_ANGULAR_SPEED, TRAINING_HZ
 from .table_camera import edge_clearances
 
 
@@ -23,10 +25,11 @@ def components(pose):
 
 class TableGuard:
     def __init__(self, workspace, margin):
-        if len(workspace) != 6 or not np.isfinite(workspace).all():
-            raise ValueError('ServoL needs calibrated table center, half sizes, yaw and height')
+        if len(workspace) != 8 or not np.isfinite(workspace).all():
+            raise ValueError('ServoL needs calibrated table center, half sizes, yaw, height at center and XY slopes')
         self.center, self.half = np.array(workspace[:2]), np.array(workspace[2:4])
-        yaw, self.z = workspace[4:]
+        yaw = workspace[4]
+        self.surface = Surface(self.center, workspace[5], workspace[6:])
         c, s = np.cos(yaw), np.sin(yaw)
         self.axes = np.array([[c, s], [-s, c]])
         if not np.isfinite(margin) or margin <= 0 or np.any(self.half <= margin):
@@ -36,7 +39,7 @@ class TableGuard:
     def target(self, measured, delta, reference=None):
         start, orientation = components(measured)
         local, rotation = components(delta)
-        if np.min(edge_clearances(start[:2], self.center, self.half, self.axes)) < 0 or start[2] < self.z:
+        if np.min(edge_clearances(start[:2], self.center, self.half, self.axes)) < 0 or self.surface.distance(start) < 0.:
             raise ValueError('Measured TCP is outside calibrated workspace')
         origin, axes = components(reference) if reference is not None else (start, orientation)
         end = origin + axes.apply(local)
@@ -46,23 +49,23 @@ class TableGuard:
         # Limit accumulated lead to one policy interval at the Cartesian speed caps.
         lead = end - start
         distance = np.linalg.norm(lead)
-        if distance > .036:
-            end = start + lead * (.036 / distance)
+        if distance > MAX_TCP_SPEED / TRAINING_HZ:
+            end = start + lead * (MAX_TCP_SPEED / TRAINING_HZ / distance)
         angular_lead = (orientation.inv() * goal_rotation).as_rotvec()
         angle = np.linalg.norm(angular_lead)
-        if angle > .1:
-            goal_rotation = orientation * Rotation.from_rotvec(angular_lead * (.1 / angle))
+        if angle > SERVO_ANGULAR_SPEED / TRAINING_HZ:
+            goal_rotation = orientation * Rotation.from_rotvec(angular_lead * (SERVO_ANGULAR_SPEED / TRAINING_HZ / angle))
         xy = self.axes @ (end[:2] - self.center)
         bound = self.half - self.margin
         end[:2] = self.center + self.axes.T @ np.clip(xy, -bound, bound)
-        end[2] = max(end[2], self.z + self.margin)
+        end[2] = max(end[2], self.surface.height(end[:2]) + self.margin / self.surface.normal[2])
         return end, goal_rotation.as_quat()
 
 
 class ServoSafety(Node):
     def __init__(self):
         super().__init__('servol_safety')
-        self.guard = TableGuard(self.declare_parameter('workspace', [0.] * 6).value,
+        self.guard = TableGuard(self.declare_parameter('workspace', [0.] * 8).value,
                                 self.declare_parameter('margin_m', .005).value)
         self.poses = deque(maxlen=64)
         self.last_command = -1

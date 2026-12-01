@@ -22,7 +22,7 @@ def setup(context):
         raise ValueError('Display mode has no motion drivers')
     camera = value('camera') == 'true'
     robot, mount, _, _ = installed_model(value('mount_file') or None, d405_preview=(mode == 'display' or camera), package_uris=True)
-    if camera:
+    if camera and 'zed2i' not in mount:
         if robot.find("link[@name='d405_preview_body']") is None:
             raise ValueError('The camera requires a mount file with the D405 connector')
         # Nominal left depth origin: 9 mm left, 3.8 mm behind the front panel.
@@ -57,7 +57,9 @@ def setup(context):
             nodes.append(Node(package=package, executable=executable, name=package, output='screen',
                               parameters=[str(config), overrides], remappings=[('joint_states', state_topic)]))
         nodes.append(Node(package='ci05_manipulator', executable='joint_states', output='screen'))
-    if camera:
+    if camera and 'zed2i' in mount:
+        nodes.append(Node(package='ci05_manipulator', executable='zed_depth_ros', output='screen'))
+    elif camera:
         share = Path(get_package_share_directory('realsense2_camera'))
         nodes.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(share / 'launch/rs_launch.py')),
