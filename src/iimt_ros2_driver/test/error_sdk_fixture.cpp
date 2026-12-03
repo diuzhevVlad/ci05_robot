@@ -9,6 +9,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <thread>
 
 namespace {
 std::mutex mutex;
@@ -68,6 +69,46 @@ BOOL API_Servoj(JTRHD, ServojParam *command) {
   }
   return TRUE;
 }
+BOOL API_Movej(JTRHD, MovejParam *command, bool blocking, int timeout) {
+  std::fprintf(stderr, "fixture: movej v=%.1f a=%.1f j=%.1f r=%.1f t=%.1f blocking=%d timeout=%d\n",
+               command->v, command->a, command->j, command->r, command->t, blocking, timeout);
+  if (enabled("IIMT_TEST_MOVEJ_FAIL"))
+    return FALSE;
+  if (enabled("IIMT_TEST_FOLLOW_COMMAND")) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto &sample = delayed.emplace_back();
+    sample.first = Clock::now() + std::chrono::milliseconds(400);
+    std::copy_n(command->q, 6, sample.second.begin());
+  }
+  if (blocking)
+    std::this_thread::sleep_for(std::chrono::milliseconds(750));
+  std::fprintf(stderr, "fixture: SDK MoveJ returned\n");
+  return TRUE;
+}
+
+BOOL API_ForwardKin(JTRHD, const JointRad *joints, TcpPosition *pose) {
+  std::copy_n(joints->robotRad, 6, pose->robotTcp);
+  return TRUE;
+}
+BOOL API_InverseKin(JTRHD, const TcpPosition *pose, const JointRad *, JointRad *joints) {
+  std::copy_n(pose->robotTcp, 6, joints->robotRad);
+  if (enabled("IIMT_TEST_MOVEL_BRANCH"))
+    joints->robotRad[5] += .2;
+  return TRUE;
+}
+BOOL API_GetRobotTcpPosition(JTRHD, TcpPosition *pose) {
+  std::lock_guard<std::mutex> lock(mutex);
+  std::copy(position.begin(), position.end(), pose->robotTcp);
+  return TRUE;
+}
+BOOL API_Movel(JTRHD handle, MovelParam *command, bool blocking, int timeout) {
+  std::fprintf(stderr, "fixture: movel tool_v=%.1f tool_a=%.1f r=%.1f blocking=%d timeout=%d\n",
+               command->tool_v, command->tool_a, command->r, blocking, timeout);
+  MovejParam target{};
+  std::copy_n(command->p, 6, target.q);
+  return API_Movej(handle, &target, blocking, timeout);
+}
+
 BOOL API_Stop(JTRHD) {
   std::fprintf(stderr, "fixture: stop\n");
   return enabled("IIMT_TEST_STOP_FAIL") ? FALSE : TRUE;
@@ -78,7 +119,7 @@ BOOL API_ClearUnfinishedTrajectory(JTRHD) {
 }
 BOOL API_GetRobotStatus(JTRHD, RobotStatus &status) {
   static unsigned samples = 0;
-  status = samples++ == 0 ? ROBOT_AUTORUN : ROBOT_STANDBY;
+  status = !enabled("IIMT_TEST_NATIVE_STANDBY") && samples++ == 0 ? ROBOT_AUTORUN : ROBOT_STANDBY;
   return TRUE;
 }
 BOOL API_GetRobotErrorCode(JTRHD, int &) {

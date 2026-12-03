@@ -107,6 +107,20 @@ SDK_IMAGE_SETTINGS = {
 }
 
 
+def reduce_magenta(bgr):
+    """Neutralize the lab ZED profile's magenta cast in muted colors."""
+    blue, green, red = cv2.split(bgr.astype(np.float32))
+    peak = np.maximum(np.maximum(blue, green), red)
+    low = np.minimum(np.minimum(blue, green), red)
+    saturation = (peak - low) / np.maximum(peak, 1.)
+    magenta = np.clip((np.minimum(blue, red) - green) / 8., 0., 1.)
+    # Keep corrections out of saturated colors and feather the transition.
+    strength = .9 * magenta * np.clip((.55 - saturation) / .25, 0., 1.)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    result = bgr + strength[:, :, None] * (gray[:, :, None].astype(np.float32) - bgr)
+    return np.rint(result).astype(np.uint8)
+
+
 def apply_sdk_image_settings(camera, sl):
     for name, value in SDK_IMAGE_SETTINGS.items():
         status = camera.set_camera_settings(sl.VIDEO_SETTINGS[name], value)
@@ -166,7 +180,8 @@ def stream_sdk(node):
             if image_status != sl.ERROR_CODE.SUCCESS or depth_status != sl.ERROR_CODE.SUCCESS:
                 raise RuntimeError(f'ZED retrieval failed: {image_status}, {depth_status}')
             stamp = Time(nanoseconds=camera.get_timestamp(sl.TIME_REFERENCE.IMAGE).get_nanoseconds()).to_msg()
-            topics.publish(stamp, cv2.cvtColor(image.get_data(), cv2.COLOR_BGRA2BGR), depth.get_data().copy())
+            left = cv2.cvtColor(image.get_data(), cv2.COLOR_BGRA2BGR)
+            topics.publish(stamp, reduce_magenta(left), depth.get_data().copy())
             rclpy.spin_once(node, timeout_sec=0.)
     finally:
         camera.close()

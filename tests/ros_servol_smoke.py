@@ -33,7 +33,7 @@ def check_keyboard(node, measured, approved, sets):
     from python_qt_binding.QtCore import QEvent, Qt
     from python_qt_binding.QtTest import QTest
     from python_qt_binding.QtWidgets import QApplication
-    from ci05_pick_place.servol_teleop import Keyboard, Teleop
+    from ci05_pick_place.servol_teleop import Keyboard, RELEASE_HOLD_S, Teleop
 
     app = QApplication([])
     keyboard_node = Teleop()
@@ -59,9 +59,16 @@ def check_keyboard(node, measured, approved, sets):
             qt_key = getattr(Qt.Key, 'Key_' + key.upper())
             QTest.keyPress(window, qt_key)
             pump(.26)
+            moving_count = len(approved)
+            assert 1 <= moving_count-count <= 3, (key, window.status.text())
+            target, target_rotation = components(approved[-1].pose)
             QTest.keyRelease(window, qt_key)
-            pump(.35)
-            assert 1 <= len(approved)-count <= 3, (key, window.status.text())
+            pump(RELEASE_HOLD_S + .25)
+            assert len(approved) > moving_count, 'Key release sent no holds'
+            for frame in approved[moving_count:]:
+                held, held_rotation = components(frame.pose)
+                np.testing.assert_allclose(held, target, atol=1e-8)
+                assert (target_rotation.inv()*held_rotation).magnitude() < 1e-8
             after, new_rot = components(measured[-1].pose)
             if key in 'wsad':
                 axis = 2 if key in 'ws' else 1

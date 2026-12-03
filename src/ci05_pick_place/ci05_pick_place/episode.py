@@ -8,11 +8,14 @@ from scipy.interpolate import BPoly
 from moveit_msgs.msg import DisplayTrajectory, RobotTrajectory
 from .surface import Surface
 from .detection import CUBE, TARGET
-from .node import CUBE_GRASP_TARGET, MissingSurveyDetection, PickupPlanRejected, UnobservableCarry, WaitTimeout, joint_trajectory
-from .pilz import blend_radius, table_box, update_scene
+from .node import (
+    CUBE_GRASP_TARGET, MissingSurveyDetection, PickupPlanRejected, UnobservableCarry, WaitTimeout,
+    is_movel_path, joint_trajectory,
+)
+from .pilz import NativeJointMotion, blend_radius, table_box, update_scene
 from .planning import JOINT_SPEED, TCP_SPEED, neutral_wrist_pose, rotation
-from .random_start import base_edge_retreat, observation_start
-from .table_camera import cube_search_region, table_bounds
+from .random_start import observation_start
+from .table_camera import base_edge_retreat, cube_search_region, table_bounds
 from .views import camera_model, object_view, unoccluded, view_coverage
 from .recording import MAX_FRAME_AGE_MS, TRAINING_HZ, recording_path, record_episode
 
@@ -82,7 +85,7 @@ def visible_turn_time(planner, motion, opening, corner, radius, visible):
     return None
 
 
-def lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw, transit, opening, approach):
+def lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw, transit, opening, approach, *, recording=False):
     """Raise the cube, then back toward the base-side edge until the paper is visible."""
     planner = node.planner
     mount, intrinsics = camera_model(node)
@@ -126,7 +129,7 @@ def lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw,
             corner = waypoint[:3, 3]
             previous = clearance if retreat else grasp
             radius = blend_radius(previous[:3, 3], corner, approach[0][1][:3, 3])
-            timed = planner.execution_timing(motion)
+            timed = planner.execution_timing(motion, reduced_speed=recording)
             turn = visible_turn_time(planner, timed, opening, corner, radius, visible)
             if turn is not None:
                 return motion, timed, turn
@@ -161,7 +164,16 @@ def survey(node, home, paper=True):
     orientation = grasp_orientation(tcp, yaw)
     if paper:
         start = p.frames(home)[0]['gripper_tcp']
-        path = p.route(q, [('PTP', start)], floor, 1., home=home)
+        path = None
+        if p.prefer_linear is True:
+            try:
+                line = p.line(q, start[:3, 3], start[:3, :3], floor, 1.)
+                if np.max(abs(line[0][-1] - home)) <= .0002:
+                    path = line
+            except ValueError as error:
+                node.get_logger().info(f'LIN return rejected: {error}')
+        if path is None:
+            path = p.route(q, [('PTP', start)], floor, 1., home=home)
         arrived = node.move('Return to start', path, table=floor, opening=1.)
         node.sample('/joint_states', arrived)
         node.check_start(home)
@@ -217,14 +229,46 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
         p.check_work_surface(trajectory, opening, floor)
         return trajectory
 
+    def prepare_linear(q, poses, opening):
+        required = p.native_only is True
+        if output or (p.prefer_linear is not True and not required):
+            return None
+        motions = []
+        try:
+            for pose in poses:
+                # The controller schedules translation and rotation separately.
+                # At the checked waypoints, align in joint space before translating.
+                if required:
+                    for turn in p.native_turn(q, pose[:3, :3], floor, opening):
+                        p.check_work_surface(turn, opening, floor)
+                        motions.append(turn)
+                        q = turn[0][-1]
+                motion = p.line(q, pose[:3, 3], pose[:3, :3], floor, opening)
+                p.check_work_surface(motion, opening, floor)
+                if not required and not is_movel_path(p, *motion):
+                    return None
+                motions.append(motion)
+                q = motion[0][-1]
+        except ValueError as error:
+            if required:
+                raise
+            node.get_logger().info(f'Independent LIN segments unavailable: {error}')
+            return None
+        return tuple(motions)
+
+    def time_motion(motion):
+        timed = p.execution_timing(motion, reduced_speed=bool(output))
+        return NativeJointMotion(*timed) if isinstance(motion, NativeJointMotion) else timed
+
     start_q = node.joints()
     try:
-        pick_motion = prepare(start_q, [('PTP', above_pick), ('LIN', pick)], 1.)
+        pickup = (prepare_linear(start_q, (above_pick, pick), 1.) or
+                  (prepare(start_q, [('PTP', above_pick), ('LIN', pick)], 1.),))
     except ValueError as error:
         if placing_on_target:
             raise PickupPlanRejected(f'Pickup approach rejected before execution: {error}') from error
         raise
-    grasp_q = pick_motion[0][-1]
+    grasp_q = pickup[-1][0][-1]
     grasp = p.frames(grasp_q)[0]['gripper_tcp']
     if placing_on_target:
         offset = grasp[:3, :3].T @ (cube - grasp[:3, 3])
@@ -244,28 +288,35 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
         p.check_carry_start(grasp_q, opening)
         if placing_on_target:
             carry_for_validation, carry, turn = lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw,
-                                         transit, opening, approach)
+                                         transit, opening, approach, recording=bool(output))
+            carry_geometry, carry_motions = (carry_for_validation,), (carry,)
         else:
-            carry_for_validation = prepare(grasp_q, [('LIN', above_pick), *approach], opening)
-            carry = p.execution_timing(carry_for_validation)
-        up, next_view = preview_exit(node, carry[0][-1], release, above_place, target, yaw + turn_angle,
+            carry_geometry = (prepare_linear(grasp_q, (above_pick, above_place, release), opening) or
+                              (prepare(grasp_q, [('LIN', above_pick), *approach], opening),))
+            carry_motions = tuple(time_motion(motion) for motion in carry_geometry)
+        up, next_view = preview_exit(node, carry_motions[-1][0][-1], release, above_place, target, yaw + turn_angle,
                                      floor, placing_on_target, known_paper)
     except ValueError as error:
         raise UnreachableDestination(str(error)) from error
     finally:
         p.attached = []
-    pick_motion = p.execution_timing(pick_motion)
+    pickup_motions = tuple(time_motion(motion) for motion in pickup)
     preview = [RobotTrajectory(joint_trajectory=joint_trajectory(*motion))
-               for motion in (pick_motion, carry)]
-    node.display.publish(DisplayTrajectory(trajectory_start=p.state(pick_motion[0][0], 1.), trajectory=preview))
+               for motion in (*pickup_motions, *carry_motions)]
+    pickup_start = pickup_motions[0][0][0]
+    node.display.publish(DisplayTrajectory(trajectory_start=p.state(pickup_start, 1.), trajectory=preview))
     node.confirm('Demonstration')
-    node.check_start(pick_motion[0][0])
+    node.check_start(pickup_start)
     with (record_episode(node, output) if output else nullcontext()):
         opening_before_pick = node.opening()
         if opening_before_pick < 1 - 100 / 9000:
             raise ValueError(f'Pickup requires open jaws, measured opening {opening_before_pick:.1%}')
         node.event('start')
-        node.send_trajectory(*pick_motion)
+        for motion in pickup_motions:
+            if isinstance(motion, NativeJointMotion):
+                node.send_trajectory(*motion, native_movej=True)
+            else:
+                node.send_trajectory(*motion)
         measured_tcp = p.frames(node.joints())[0]['gripper_tcp'][:3, 3]
         node.get_logger().info(
             f'Grasp in base_link (mm): cube={(1000*cube).round(1)}, requested TCP={(1000*pick[:3, 3]).round(1)}, '
@@ -278,16 +329,21 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
         node.holding()
         if actual_opening != opening:
             try:
-                p.validate_motion(carry_for_validation, actual_opening)
-                p.check_work_surface(carry_for_validation, actual_opening, floor)
+                for motion in carry_geometry:
+                    p.validate_motion(motion, actual_opening)
+                    p.check_work_surface(motion, actual_opening, floor)
             except ValueError as error:
                 raise ValueError(f'Carry rejected after grasp (jaw opening {actual_opening:.1%}): {error}') from error
         node.confirm('Carry')
-        node.holding()
         if placing_on_target:
             node.event(f'planned_turn_offset_ns {round(turn * 1e9)}')
         node.event('carry_start')
-        node.send_trajectory(*carry, stop_when=node.holding)
+        for motion in carry_motions:
+            node.holding()
+            if isinstance(motion, NativeJointMotion):
+                node.send_trajectory(*motion, stop_when=node.holding, native_movej=True)
+            else:
+                node.send_trajectory(*motion, stop_when=node.holding)
         node.grip('Release', 0, floor, node.holding)
         node.event('release')
         node.event('task_end')

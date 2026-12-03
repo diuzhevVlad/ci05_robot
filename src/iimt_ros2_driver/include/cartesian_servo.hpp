@@ -11,7 +11,8 @@ class CartesianServo {
 public:
   using Joints = trajectory::Joints;
   CartesianServo(const std::string &urdf, const std::vector<std::string> &names,
-                 const std::vector<double> &workspace);
+                 const std::vector<double> &workspace, double velocity_smoothing_s = .016);
+  void reset_velocity_filter();
   KDL::Frame target(const geometry_msgs::msg::Pose &pose) const;
   trajectory::Point step(const Joints &reference, const Joints &measured, const Joints &velocity,
                          const KDL::Frame &start, const KDL::Frame &target, double elapsed,
@@ -24,6 +25,8 @@ private:
   KDL::ChainFkSolverPos_recursive fk_;
   KDL::ChainJntToJacSolver jac_solver_;
   std::vector<double> table_;
+  double velocity_smoothing_s_;
+  Joints velocity_input_{}, velocity_filtered_{};
   double reach_ = 0.;
 };
 }

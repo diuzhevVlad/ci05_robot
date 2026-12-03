@@ -4,7 +4,7 @@
 
 ## 1. What to record
 
-The task is to pick up a **40 mm red cube** and place it on a **90 mm white square**. Begin with empty, open jaws in the starting camera view, with the cube and target visible. Record the final approach, grasp, continuous lift and retreat, transfer, descent and release. The planned expert turns when a target corner and both adjoining edges are visible. The ServoL expert retreats until the entire target is visible from above. End the training interval on confirmed release. Keep pauses that occur within the demonstration, including the wait for the jaws. Expert survey, scene reset, return to start and post-release inspection motion stay outside this interval.
+The task is to pick up a **40 mm red cube** and place it on a **90 mm white square**. Begin with empty, open jaws and the cube in the starting camera view. Both experts need the target in view during the initial survey. The ServoL expert saves the target position before moving. Record the final approach, grasp, continuous lift and retreat, transfer, descent and release. The planned expert turns when a target corner and both adjoining edges are visible. The ServoL expert retreats until a partial or full target detection near the saved position triggers placement. End the training interval on confirmed release. Keep pauses that occur within the demonstration, including the wait for the jaws. Expert survey, scene reset, return to start and post-release inspection motion stay outside this interval.
 
 Use the wrist color camera at **640 × 360, 15 Hz** for the current ZED 2i setup (legacy D405 episodes use 640 × 480 at 30 Hz). Save RGB as 8-bit, three-channel, lossless PNG at native resolution. Keep the image upright, with the red cube red when decoded as RGB. Physics and rendering may run at different rates. The policy decision grid is always **10 Hz in simulation time**.
 
@@ -36,7 +36,7 @@ At each tᵢ select the **latest frame with receipt time ≤ tᵢ**. For example
 
 At each decision time independently select the most recently received arm and gripper samples with receipt time ≤ tᵢ. Sample both streams before or at the first decision. In Isaac read the actual articulation positions before applying the next action. Map DOFs by joint name, and map gripper feedback into the CI-05 master joint convention if the simulated mechanism uses a different coordinate. The hardware gripper driver approximates this angle as `1 - raw_position / 9000`. Carry the last available measurement through a gap and set its freshness mask according to its age. Octo uses valid RGB observations. TurboVLA requires `valid & joint_valid`; a stale or missing gripper sample contributes zero opening and a false freshness flag.
 
-On hardware the gripper driver timestamps the beginning of its serial read. Keep its receipt timestamp as well. In real episode 001, all 233 arm observations and 53 of 233 gripper observations met the 150 ms freshness threshold. When training with RGB and the six arm joints, use only the RGB and arm masks.
+On hardware the gripper driver timestamps the beginning of its serial read. Keep its receipt timestamp as well. The example planned episode below had 233 fresh arm observations and 53 fresh gripper observations at the 150 ms threshold. The masks reflect each episode's timing. Use the gripper freshness flag when the model consumes jaw feedback.
 
 ServoL recordings additionally export `action_valid` as a boolean array of length N. A false value excludes this action interval from the training loss, including from future action chunks. This marks stationary perception waits and missing command coverage. Keep the time grid intact. Older episodes omit this mask and their actions are treated as valid.
 
@@ -46,7 +46,7 @@ ServoL recordings additionally export `action_valid` as a boolean array of lengt
 [dx_m, dy_m, dz_m, rx_rad, ry_rad, rz_rad, gripper_closed]
 ```
 
-Use the **expert's nominal commanded pose of `gripper_tcp`** at both ends of the interval. If the expert sends a joint trajectory, sample it on its intended execution clock and apply forward kinematics. If it generates Cartesian setpoints, sample the commanded TCP path. Hold the last pose through pauses. The measured joint arrays capture the actual response, including tracking lag.
+Use the **expert's commanded pose of `gripper_tcp`** at both ends of the interval. For planned hardware recordings, the exporter samples the joint trajectory on the driver-reported nominal execution clock and applies forward kinematics. For ServoL, it samples the driver joint setpoints at their SDK dispatch timestamps and applies forward kinematics. For a simulator that generates TCP commands directly, sample the commanded TCP path. Hold the last command through pauses. The measured joint arrays capture the actual response, including tracking lag.
 
 Let `T_i` map coordinates from `gripper_tcp` to the robot base at tᵢ. The following SciPy example builds the action array.
 
@@ -69,7 +69,7 @@ Both deltas are expressed in the **starting TCP axes**. Rotation is an axis-angl
 
 ## 4. Episode metadata
 
-This is the metadata from a real exported episode. Substitute the simulator's times, counts, outcome and image filename.
+This example shows metadata from a planned export. Substitute the simulator's times, counts, outcome and image filename.
 
 ```json
 {

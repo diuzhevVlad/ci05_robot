@@ -54,6 +54,15 @@ def table_bounds(workspace, *, tcp_projection=False):
     return center, half_size, yaw, axes
 
 
+def base_edge_retreat(xy, center, half_size, axes):
+    # The closest face to the base origin, in calibrated table coordinates.
+    base = axes @ -center
+    axis = np.argmax(np.abs(base) - half_size)
+    normal = axes[axis] * (1. if base[axis] >= 0 else -1.)
+    clearance = half_size[axis] - normal @ (xy - center)
+    return normal, max(0., clearance - .05)
+
+
 def edge_clearances(xy, center, half_size, axes):
     """Signed clearance to the nearer edge along each table axis, in metres."""
     return half_size - np.abs(axes @ (xy - center))

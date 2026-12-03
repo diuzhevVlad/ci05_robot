@@ -12,7 +12,7 @@ from scipy.interpolate import BPoly, make_interp_spline
 from scipy.optimize import least_squares
 
 from .surface import as_surface
-from .motion_limits import MAX_TCP_SPEED
+from .motion_limits import MAX_TCP_SPEED, REDUCED_JOINT_SPEED, REDUCED_TCP_SPEED
 
 JOINTS = [f'joint{i}' for i in range(1, 7)]
 
@@ -208,15 +208,21 @@ class Planner:
                 peak = max(peak, bound)
         return peak
 
-    def execution_timing(self, trajectory):
+    def execution_timing(self, trajectory, *, reduced_speed=False):
         """Fastest uniform playback of this checked path within the execution limits."""
         q, times, v, a = trajectory
         curve = BPoly.from_derivatives(times, np.stack((q, v, a), axis=1))
         vmax, amax = self.execution_limits
+        jerk, tcp_speed = MAX_JOINT_JERK, MAX_TCP_SPEED
+        if reduced_speed:
+            vmax = np.minimum(vmax, REDUCED_JOINT_SPEED)
+            amax = amax * .25
+            jerk *= .125
+            tcp_speed = REDUCED_TCP_SPEED
         stretch = max(np.max(abs(curve.derivative().c) / vmax),
                       np.sqrt(np.max(abs(curve.derivative(2).c) / amax)),
-                      np.cbrt(np.max(abs(curve.derivative(3).c)) / MAX_JOINT_JERK),
-                      self.tcp_speed_bound(curve, 1.) / MAX_TCP_SPEED)
+                      np.cbrt(np.max(abs(curve.derivative(3).c)) / jerk),
+                      self.tcp_speed_bound(curve, 1.) / tcp_speed)
         if stretch == 0.:
             return trajectory
         # Round inside the sampled driver's strict derivative limits.

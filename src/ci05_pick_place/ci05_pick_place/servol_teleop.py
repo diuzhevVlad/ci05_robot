@@ -16,6 +16,7 @@ from scipy.spatial.transform import Rotation
 # Qt key codes are independent of Shift/Ctrl at release.
 KEYS = {ord(key.upper()): action for layout in ('wsadqe', 'цыфвйу')
         for key, action in zip(layout, 'wsadqe')}
+RELEASE_HOLD_S = 1.5  # Allow the physical controller's queued motion to settle.
 
 
 def key_delta(keys):
@@ -72,10 +73,14 @@ class Teleop(Node):
             return 'Arm trajectory active'
         return ''
 
-    def send(self, keys, now):
+    def send(self, keys, now, *, hold=False):
         delta = key_delta(keys)
         if delta is None:
-            return False
+            if not hold:
+                return False
+            delta = PoseStamped()
+            delta.header.frame_id = 'gripper_tcp'
+            delta.pose.orientation.w = 1.
         delta.header.stamp = now.to_msg()
         self.pub.publish(delta)
         return True
@@ -90,6 +95,7 @@ class Keyboard(QWidget):
         self.keys = set()
         self.last_send = -1.
         self.next_step = 0.
+        self.hold_until = 0.
         self.setWindowTitle('CI-05 ServoL teleop')
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         layout = QVBoxLayout(self)
@@ -111,12 +117,17 @@ class Keyboard(QWidget):
         key = KEYS.get(event.key())
         if key and self.isActiveWindow() and event.modifiers() == Qt.KeyboardModifier.NoModifier:
             self.keys.add(key)
+            self.hold_until = 0.
             self.next_step = 0.
             self.update_control()
 
     def keyReleaseEvent(self, event):
-        if not event.isAutoRepeat():
-            self.keys.discard(KEYS.get(event.key()))
+        key = KEYS.get(event.key())
+        if not event.isAutoRepeat() and key in self.keys:
+            self.keys.remove(key)
+            tick = time.monotonic()
+            if not self.keys and tick - self.last_send <= .15:
+                self.hold_until = tick + RELEASE_HOLD_S
 
     def closeEvent(self, event):
         self.timer.stop()
@@ -127,6 +138,7 @@ class Keyboard(QWidget):
     def event(self, event):
         if event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.FocusOut, QEvent.Type.Hide):
             self.keys.clear()
+            self.hold_until = 0.
         return super().event(event)
 
     def update_control(self):
@@ -143,13 +155,15 @@ class Keyboard(QWidget):
         reason = self.node.unavailable(now)
         if reason or not self.isActiveWindow():
             self.keys.clear()
-        moving = False
-        if self.keys and tick >= self.last_send + .1:
-            moving = self.node.send(self.keys, now)
-            if moving:
+            self.hold_until = 0.
+        holding = tick < self.hold_until
+        moving = bool(self.keys)
+        if (moving or holding) and tick >= self.last_send + .1:
+            if self.node.send(self.keys, now, hold=holding):
                 self.last_send = tick
         self.status.setText(reason or ('Moving · ' + ' '.join(sorted(self.keys)).upper()
-                                      if moving else 'Ready · release keys to stop · Esc to exit'))
+                                      if moving else 'Settling at the last target' if holding
+                                      else 'Ready · release keys to stop · Esc to exit'))
 
 
 def main():

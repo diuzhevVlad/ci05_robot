@@ -3,6 +3,7 @@ import json
 import math
 import time
 from itertools import batched
+from typing import NamedTuple
 
 import numpy as np
 from scipy.interpolate import BPoly
@@ -11,9 +12,9 @@ from scipy.spatial.transform import Rotation
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rcl_interfaces.srv import GetParameters
-from geometry_msgs.msg import Pose
+from geometry_msgs.msg import Pose, PoseStamped
 from moveit_msgs.msg import AttachedCollisionObject, PlanningSceneComponents, RobotState, CollisionObject, Constraints, JointConstraint, MotionPlanRequest, MotionSequenceItem, MoveItErrorCodes, OrientationConstraint, PositionConstraint
-from moveit_msgs.srv import ApplyPlanningScene, GetMotionPlan, GetMotionSequence, GetStateValidity, GetPlanningScene
+from moveit_msgs.srv import ApplyPlanningScene, GetMotionPlan, GetMotionSequence, GetPositionIK, GetStateValidity, GetPlanningScene
 from sensor_msgs.msg import JointState
 from shape_msgs.msg import SolidPrimitive
 
@@ -21,11 +22,19 @@ from .surface import Surface, as_surface
 from .planning import JOINTS, JOINT_SPEED, TCP_SPEED, Planner
 from .detection import CUBE
 from .table_camera import TABLE_SIZE, edge_clearances, table_bounds
+from .controller_kinematics import ControllerKinematics
 
 
 # FCL treats touching solids as a collision. Inset only the attached cube's
 # support face by the existing tolerance of the full-size cube/plane check.
 CUBE_CONTACT_TOLERANCE = .0002
+
+
+class NativeJointMotion(NamedTuple):
+    path: np.ndarray
+    times: np.ndarray
+    velocities: np.ndarray
+    accelerations: np.ndarray
 
 
 def call(node, service, name, request):
@@ -133,9 +142,13 @@ class PilzPlanner(Planner):
         self.table_center, self.table_half_size, self.table_yaw, self.table_axes = table_bounds(self.workspace, tcp_projection=True)
         self.attached = []
         self.objects = []
+        self.prefer_linear = False
+        self.native_only = False
+        self.controller_kinematics = None
 
     def load_execution_limits(self):
-        names = ['limits.max_velocity', 'limits.max_acceleration', 'limits.max_step', 'command_rate']
+        names = ['limits.max_velocity', 'limits.max_acceleration', 'limits.max_step', 'command_rate',
+                 'native_movej.max_joint_span_rad']
         params = call(self.client, GetParameters, '/iimt_ros2_driver/get_parameters',
                       GetParameters.Request(names=names)).values
         velocity, acceleration, step = (np.asarray(p.double_array_value) for p in params[:3])
@@ -144,6 +157,15 @@ class PilzPlanner(Planner):
                 for v in (velocity, acceleration, step)) or not np.isfinite(rate) or rate <= 0):
             raise ValueError('Invalid arm driver limits for trajectory timing')
         self.execution_limits = np.minimum(velocity, step * rate), acceleration
+        self.movej_max_span = params[4].double_value
+
+    def require_native_movel(self):
+        self.native_only = True
+        names = ['use_mock_hardware', 'robot_ip', 'port']
+        params = call(self.client, GetParameters, '/iimt_ros2_driver/get_parameters',
+                      GetParameters.Request(names=names)).values
+        if not params[0].bool_value:
+            self.controller_kinematics = ControllerKinematics(params[1].string_value, params[2].integer_value)
 
     def check_footprint(self, xy, margin=0.):
         clearance = edge_clearances(xy, self.table_center, self.table_half_size, self.table_axes)
@@ -237,7 +259,60 @@ class PilzPlanner(Planner):
         return self.cartesian_trajectory(path, JOINT_SPEED, TCP_SPEED, table, opening, times)
 
     def line(self, q, xyz, orientation, table, opening):
+        if self.native_only and self.controller_kinematics is not None:
+            return self.controller_line(q, xyz, orientation, table, opening)
         return self.timed_motion('LIN', q, xyz, orientation, table, opening)
+
+    def controller_line(self, q, xyz, orientation, table, opening):
+        update_scene(self.client, table_box(*self.table_center, table, self.table_yaw), self.objects)
+        start = self.frames(q, opening)[0]['gripper_tcp']
+        if np.linalg.norm(start[:3, 3] - xyz) < .0001 and np.linalg.norm(start[:3, :3] - orientation) < .0001:
+            return self.cartesian_trajectory(np.array([q]), JOINT_SPEED, TCP_SPEED, table, opening)
+        target = self.endpoint_ik(q, xyz, orientation, opening)
+        path = self.controller_kinematics.line(q, target)
+        positions = []
+        for sample in path:
+            frames, jac = self.frames(sample, opening)
+            self.check_pose(sample, frames, jac, table)
+            positions.append(frames['gripper_tcp'][:3, 3])
+        endpoint = frames['gripper_tcp']
+        if (np.linalg.norm(positions[-1] - xyz) > .001 or
+                Rotation.from_matrix(endpoint[:3, :3] @ orientation.T).magnitude() > .006):
+            raise ValueError('Controller MoveL misses the requested tool pose')
+        check_tabletop_travel(path, positions, np.linalg.norm(xyz - positions[0]))
+        # Uniform controller path fractions give the SDK an equivalent joint reference.
+        times = np.linspace(0., max(.1, np.linalg.norm(xyz - positions[0]) / TCP_SPEED), len(path))
+        return self.cartesian_trajectory(path, JOINT_SPEED, TCP_SPEED, table, opening, times)
+
+    def endpoint_ik(self, q, xyz, orientation, opening):
+        request = GetPositionIK.Request()
+        ik = request.ik_request
+        ik.group_name = 'arm'
+        ik.ik_link_name = 'gripper_tcp'
+        ik.robot_state = self.state(q, opening)
+        ik.avoid_collisions = True
+        ik.timeout.nanosec = 200_000_000
+        ik.pose_stamped = PoseStamped(pose=pose_msg(xyz, orientation))
+        ik.pose_stamped.header.frame_id = 'base_link'
+        result = call(self.client, GetPositionIK, 'compute_ik', request)
+        if result.error_code.val != MoveItErrorCodes.SUCCESS:
+            raise ValueError(f'No collision-free endpoint IK ({result.error_code.val})')
+        joints = result.solution.joint_state
+        return np.array([joints.position[joints.name.index(name)] for name in JOINTS])
+
+    def native_turn(self, q, orientation, table, opening, *, max_span=.6):
+        start = self.frames(q, opening)[0]['gripper_tcp']
+        if Rotation.from_matrix(start[:3, :3].T @ orientation).magnitude() <= .015:
+            return ()
+        update_scene(self.client, table_box(*self.table_center, table, self.table_yaw), self.objects)
+        target = self.endpoint_ik(q, start[:3, 3], orientation, opening)
+        span = np.max(abs(target - q))
+        if not .001 < span <= max_span or self.movej_max_span <= 0.:
+            raise ValueError('No short native joint turn to the required tool orientation')
+        stops = np.linspace(q, target, int(np.ceil(span / self.movej_max_span)) + 1)
+        return tuple(NativeJointMotion(*self.cartesian_trajectory(
+            np.array([before, after]), JOINT_SPEED, TCP_SPEED, table, opening, np.array([0., 1.])))
+            for before, after in zip(stops, stops[1:]))
 
     def sequence_result(self, request, q, goal, orientation, table, opening, length):
         result = call(self.client, GetMotionSequence, 'plan_sequence_path', request).response
@@ -295,6 +370,14 @@ class PilzPlanner(Planner):
         return path, times
 
     def ptp(self, q, xyz, orientation, table, opening):
+        if self.native_only is True:
+            return self.line(q, xyz, orientation, table, opening)
+        if self.prefer_linear:
+            try:
+                return self.line(q, xyz, orientation, table, opening)
+            except ValueError as error:
+                self.client.get_logger().info(f'LIN rejected: {error}. Trying PTP to the same pose.')
+            return self.timed_motion('PTP', q, xyz, orientation, table, opening)
         try:
             return self.timed_motion('PTP', q, xyz, orientation, table, opening)
         except ValueError as error:
@@ -342,6 +425,8 @@ class PilzPlanner(Planner):
         if not self.validity.wait_for_service(timeout_sec=8.):
             raise RuntimeError('Unavailable service: check_state_validity')
         sample_times = np.linspace(0., times[-1], int(np.ceil(times[-1] / .04)) + 1)
+        if self.native_only is True:
+            sample_times = np.union1d(sample_times, times)
         with SingleThreadedExecutor() as executor:
             executor.add_node(self.client)
             for batch in batched(sample_times, 8):

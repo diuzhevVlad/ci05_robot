@@ -26,18 +26,27 @@ class CollectionTest(unittest.TestCase):
                 ('random_start', ('-y',)),
                 ('servol_expert', ('-y', '--record', str(root/'episode_008')))])
 
-    def test_servol_retries_only_a_missing_initial_view_once(self):
-        with TemporaryDirectory() as tmp:
-            calls = []
-            def run(name, *args):
-                calls.append((name, args))
-                code = MissingSurveyDetection.exit_code if name == 'servol_expert' else 0
-                return CompletedProcess(name, code)
-            with self.assertRaises(CalledProcessError):
-                collect(Path(tmp), run, servol=True)
-            self.assertEqual([name for name, _ in calls],
-                             ['reset_cube', 'random_start', 'servol_expert', 'random_start', 'servol_expert'])
-            self.assertEqual(calls[2], calls[4])
+    def test_servol_retries_missing_detection_once_and_preserves_partial(self):
+        for partial in (False, True):
+            with self.subTest(partial=partial), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                calls = []
+
+                def run(name, *args):
+                    calls.append((name, args))
+                    if name != 'servol_expert':
+                        return CompletedProcess(name, 0)
+                    if partial and len(calls) == 3:
+                        Path(args[-1]).with_suffix('.partial').mkdir()
+                    return CompletedProcess(name, MissingSurveyDetection.exit_code)
+
+                with self.assertRaises(CalledProcessError):
+                    collect(root, run, servol=True)
+                self.assertEqual([name for name, _ in calls],
+                                 ['reset_cube', 'random_start', 'servol_expert', 'random_start', 'servol_expert'])
+                episode = 'episode_002' if partial else 'episode_001'
+                self.assertEqual(calls[4][1][-1], str(root / episode))
+                self.assertEqual((root / 'episode_001.partial').exists(), partial)
 
     def test_pickup_retry_keeps_layout_and_episode_and_stops_after_one_new_start(self):
         rejected = PickupPlanRejected.exit_code

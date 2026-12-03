@@ -50,17 +50,22 @@ class DriverErrorsTest(unittest.TestCase):
         return future.result()
 
     def run_case(
-        self, name, fixture, *, path_tolerance=None, target=0.1, start=0.0, cancel=False, smooth=False
+        self, name, fixture, *, path_tolerance=None, target=0.1, start=0.0,
+        cancel=False, smooth=False, native=False, linear=False, handoff=False
     ):
         namespace = f"/driver_error_test_{os.getpid()}_{name}"
         environment = os.environ.copy()
-        for key in ("STOP_FAIL", "CLEAR_FAIL", "SERVO_FAIL", "FOLLOW_COMMAND", "OSCILLATE", "DELAY_SERVO"):
+        for key in ("STOP_FAIL", "CLEAR_FAIL", "SERVO_FAIL", "FOLLOW_COMMAND", "OSCILLATE",
+                    "DELAY_SERVO", "MOVEJ_FAIL", "MOVEL_BRANCH"):
             environment[f"IIMT_TEST_{key}"] = str(int(key in fixture))
+        environment["IIMT_TEST_NATIVE_STANDBY"] = str(int((native or linear) and not handoff))
         command = [EXECUTABLE, "--ros-args", "-r", f"__ns:={namespace}"]
         for key, value in {
             "joint_prefix": "right_",
             "robot_ip": "127.0.0.1",
             "enable_motion": "true",
+            "native_movej.enabled": str(native).lower(),
+            "native_movel.enabled": str(linear).lower(),
             "use_mock_hardware": "false",
             "feedback_transport": "sdk",
             "command_rate": "100.0",
@@ -79,6 +84,10 @@ class DriverErrorsTest(unittest.TestCase):
             JointState, "joint_states", samples.append, qos_profile_sensor_data
         )
         endpoint = "interruptible_trajectory" if smooth else "follow_joint_trajectory"
+        if native:
+            endpoint = "native_movej"
+        if linear:
+            endpoint = "native_movel"
         client = ActionClient(
             node, FollowJointTrajectory, "iimt_group_controller/" + endpoint
         )
@@ -113,6 +122,9 @@ class DriverErrorsTest(unittest.TestCase):
                         canceled = self.wait(handle.cancel_goal_async(), node)
                         self.assertEqual(len(canceled.goals_canceling), 1)
                     result = self.wait(handle.get_result_async(), node)
+                    if native and cancel:
+                        following = self.wait(client.send_goal_async(goal), node)
+                        self.assertFalse(following.accepted, "A new goal took ownership before MoveJ returned")
                     if smooth and cancel:
                         distances = [sample.position[0] for sample in samples]
                         self.assertGreater(distances[-1], start + .01)
@@ -134,6 +146,53 @@ class DriverErrorsTest(unittest.TestCase):
             output = log.read()
         self.assertEqual(process.returncode, 0, output)
         return result, output
+
+    def test_native_movej_dispatches_once_and_waits_for_feedback(self):
+        response, log = self.run_case("native", {"FOLLOW_COMMAND"}, native=True)
+        self.assertEqual(response.status, 4)
+        self.assertEqual(
+            log.count("fixture: movej v=16.0 a=60.0 j=100.0 r=0.0 t=0.0 blocking=1 timeout=30"),
+            1, log)
+        self.assertNotIn("fixture: final setpoint", log)
+        self.assertNotIn("fixture: stop", log)
+
+    def test_native_movej_can_cancel_and_clears_after_sdk_failure(self):
+        response, log = self.run_case("native_cancel", set(), native=True, cancel=True)
+        self.assertEqual(response.status, 5)
+        self.assertEqual(log.count("fixture: movej"), 1)
+        self.assertIn("fixture: stop", log)
+        self.assertIn("fixture: clear", log)
+        self.assertLess(log.index("fixture: stop"), log.index("fixture: SDK MoveJ returned"))
+        response, log = self.run_case("native_fail", {"MOVEJ_FAIL"}, native=True)
+        self.assertEqual(response.status, 6)
+        self.assertIn("API_Movej failed", response.result.error_string)
+        self.assertIn("fixture: stop", log)
+        self.assertIn("fixture: clear", log)
+
+    def test_native_movej_rejects_a_goal_outside_the_configured_span(self):
+        response, log = self.run_case("native_span", set(), native=True, target=.23)
+        self.assertIsNone(response)
+        self.assertIn("Native MoveJ exceeds the configured joint span", log)
+        self.assertNotIn("fixture: movej", log)
+
+    def test_native_movel_uses_controller_ik_before_dispatch(self):
+        response, log = self.run_case("native_linear", {"FOLLOW_COMMAND"}, linear=True)
+        self.assertEqual(response.status, 4, log)
+        self.assertEqual(log.count(
+            "fixture: movel tool_v=200.0 tool_a=1000.0 r=0.0 blocking=0 timeout=0"), 1)
+        response, log = self.run_case("native_linear_branch", {"MOVEL_BRANCH"}, linear=True)
+        self.assertEqual(response.status, 6, log)
+        self.assertIn("Native MoveL path check: controller line leaves the checked IK branch",
+                      response.result.error_string)
+        self.assertNotIn("fixture: movel", log)
+        self.assertNotIn("fixture: stop", log)
+
+    def test_native_movel_hands_off_idle_autorun_before_dispatch(self):
+        response, log = self.run_case("native_linear_handoff", {"FOLLOW_COMMAND"},
+                                      linear=True, handoff=True)
+        self.assertEqual(response.status, 4, log)
+        self.assertLess(log.index("fixture: stop"), log.index("fixture: clear"))
+        self.assertLess(log.index("fixture: clear"), log.index("fixture: movel"))
 
     def assert_snapshot(self, message):
         for field in (

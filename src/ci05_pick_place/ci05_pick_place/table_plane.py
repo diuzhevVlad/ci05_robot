@@ -1,11 +1,16 @@
 """Measure the tabletop plane from three stationary wrist-camera ChArUco observations."""
+import json
+import math
+import os
+from tempfile import NamedTemporaryFile
 import time
 
 import cv2
 import numpy as np
 
+from .node import WaitTimeout
 from .surface import Surface
-from .table_camera import RGB, table_bounds
+from .table_camera import DEPTH, RGB, TABLE_SIZE, TableCamera, table_bounds, table_workspace, workspace_file
 
 
 def board_detector(board, k, distortion):
@@ -85,3 +90,63 @@ def fit_plane(points, workspace):
 
 def plane_height(plane, xy):
     return Surface(plane['origin_xy'], plane['z_m'], plane['slope_xy']).height(xy)
+
+
+def teach_footprint(node):
+    camera = TableCamera(node)
+    node.confirm('Target at far-left corner')
+    stamp = node.get_clock().now().nanoseconds * 1e-9
+    target, yaw = node.observation('target', stamp)
+    config = table_workspace(*camera.frame(DEPTH, stamp), target, yaw, TABLE_SIZE)
+    print(f"Table center in base_link: {config['center'][0]:.3f}, {config['center'][1]:.3f} m; "
+          f"long axis: {math.degrees(config['yaw']):.1f} deg")
+    save_workspace(config)
+
+
+def save_workspace(config):
+    path = workspace_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as tmp:
+        json.dump(config, tmp)
+    os.replace(tmp.name, path)
+
+
+def teach_plane(node, check=False):
+    path = workspace_file()
+    if not path.is_file():
+        raise ValueError('Teach the XY footprint first with reset_cube --teach-footprint.')
+    original = path.read_text()
+    workspace = json.loads(original)
+    plane = workspace.get('table_plane')
+    if check and plane is None:
+        raise ValueError('Measure three corners first with reset_cube --teach.')
+    camera = TableCamera(node, RGB)
+    points = []
+    used = {corner_id(np.asarray(p), workspace) for p in plane['samples_base_m']} if check else set()
+    for label in (['unused fourth corner'] if check else ['first corner', 'second corner', 'third corner']):
+        while True:
+            node.confirm(f'ChArUco flat at {label}, camera aimed and stationary')
+            try:
+                point = measure(camera)
+                key = corner_id(point, workspace)
+                if key in used:
+                    raise ValueError('This corner was already measured.')
+                break
+            except (ValueError, WaitTimeout) as error:
+                print(f'{error} Retry this corner, or answer n to quit.', flush=True)
+        used.add(key)
+        points.append(point)
+        print(f'{label}: base XYZ (mm) = {np.round(1000 * point, 1)}', flush=True)
+    if check:
+        expected = plane_height(plane, point[:2])
+        print(f'Predicted Z {expected*1000:.1f} mm, measured Z {point[2]*1000:.1f} mm, '
+              f'measured minus predicted {(point[2]-expected)*1000:+.1f} mm')
+        return
+    plane = fit_plane(points, workspace)
+    print(f"Plane height at table center {plane['z_m']*1000:.1f} mm, "
+          f"slope base X/Y (mm/m) {np.round(1000*np.asarray(plane['slope_xy']), 1)}")
+    if path.read_text() != original:
+        raise ValueError('Workspace changed during measurement. Run calibration again.')
+    workspace.pop('table_z', None)
+    save_workspace({**workspace, 'table_plane': plane})
+    print(f'Saved measured plane to {path}. Verify with reset_cube --check-plane.')

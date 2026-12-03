@@ -28,13 +28,21 @@ KDL::JntArray joints(const Joints &q) {
 }
 
 CartesianServo::CartesianServo(const std::string &urdf, const std::vector<std::string> &names,
-                               const std::vector<double> &workspace)
-    : chain_(tcp_chain(urdf, names)), fk_(chain_), jac_solver_(chain_), table_(workspace) {
+                               const std::vector<double> &workspace, double velocity_smoothing_s)
+    : chain_(tcp_chain(urdf, names)), fk_(chain_), jac_solver_(chain_), table_(workspace),
+      velocity_smoothing_s_(velocity_smoothing_s) {
   if (table_.size() != 8 || !std::all_of(table_.begin(), table_.end(), [](double v){return std::isfinite(v);})
       || table_[2] <= 0 || table_[3] <= 0)
     throw std::invalid_argument("Invalid ServoL table bounds");
+  if (!std::isfinite(velocity_smoothing_s_) || velocity_smoothing_s_ < 0.)
+    throw std::invalid_argument("servol.velocity_smoothing_s must be finite and nonnegative");
   for (const auto &seg : chain_.segments)
     reach_ += seg.pose(0).p.Norm();
+}
+
+void CartesianServo::reset_velocity_filter() {
+  velocity_input_.fill(0.);
+  velocity_filtered_.fill(0.);
 }
 
 double CartesianServo::clearance(const KDL::Vector &p) const {
@@ -98,14 +106,21 @@ trajectory::Point CartesianServo::step(const Joints &ref, const Joints &measured
   auto twist = KDL::diff(pose(ref), waypoint, horizon);
   if (elapsed < horizon)
     twist = twist + feed;
+  const double speed_scale = 1. / std::max({1., twist.vel.Norm() / .72, twist.rot.Norm() / 1.});
+  // Blend successive Cartesian velocity requests before enforcing joint limits.
+  // Two cascaded first-order stages ramp acceleration at a velocity discontinuity.
+  const double blend = velocity_smoothing_s_ == 0. ? 1. : -std::expm1(-dt / velocity_smoothing_s_);
   Eigen::Matrix<double, 6, 1> desired;
-  for (unsigned j = 0; j < 6; ++j)
-    desired[j] = twist[j] / (j < 3 ? .4 : 1.);
+  for (unsigned j = 0; j < 6; ++j) {
+    velocity_input_[j] += blend * (twist[j]*speed_scale - velocity_input_[j]);
+    velocity_filtered_[j] += blend * (velocity_input_[j] - velocity_filtered_[j]);
+    desired[j] = velocity_filtered_[j] / (j < 3 ? .4 : 1.);
+  }
   // Resolve a damped Cartesian velocity towards the approved endpoint.
   Eigen::Matrix<double, 6, 1> dq = svd.matrixV() *
       (sigma.array() / (sigma.array().square() + .01*.01)).matrix().asDiagonal() *
       svd.matrixU().transpose() * desired;
-  double fraction = 1. / std::max({1., twist.vel.Norm() / .72, twist.rot.Norm() / 1.});
+  double fraction = 1.;
   for (size_t j = 0; j < 6; ++j) {
     // Leave room for the next step and braking even if feedback stops moving.
     // Only the distance in the requested direction constrains this axis.

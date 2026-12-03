@@ -26,7 +26,11 @@ def collect(directory, run, *, servol=False):
             run('random_start', '-y').check_returncode()
             result = run('servol_expert', '-y', '--record', str(output))
             if result.returncode == MissingSurveyDetection.exit_code:
-                print('No cube in starting view. Trying random_start once more.', flush=True)
+                print('Required cube or target detection missing. Trying random_start once more.', flush=True)
+                if output.with_suffix('.partial').exists():
+                    episode += 1
+                    output = directory / f'episode_{episode:03d}'
+                    print(output, flush=True)
                 run('random_start', '-y').check_returncode()
                 result = run('servol_expert', '-y', '--record', str(output))
             result.check_returncode()

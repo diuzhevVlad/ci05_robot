@@ -9,8 +9,10 @@
 #pragma pack(push)
 #include "robotapi.h"
 #pragma pack(pop)
+#include "native_linear.hpp"
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <thread>
 #include <cstdint>
@@ -38,6 +40,7 @@ private:
   using Joints = trajectory::Joints;
   using Clock = std::chrono::steady_clock;
   using Time = Clock::time_point;
+  enum class Execution { Stream, MoveJ, MoveL };
   template <class T> T parameter(const std::string &name, const T &value);
   Joints joint_parameter(const std::string &name, const Joints &value, bool positive = false);
   void configure();
@@ -58,6 +61,9 @@ private:
   void tick_servo(Time current);
   void end_servo();
   void execute(Time now, bool new_state);
+  void execute_native(Time now, bool new_state);
+  bool native_busy() const;
+  void prepare_native_mode();
   bool evaluate_state(bool new_state);
   Point reference_at(double elapsed) const;
   double end_time() const;
@@ -75,7 +81,8 @@ private:
                           double fallback) const;
   void check_position(const Joints &q) const;
   rclcpp_action::GoalResponse goal_requested(const rclcpp_action::GoalUUID &,
-                                             std::shared_ptr<const Action::Goal> goal);
+                                             std::shared_ptr<const Action::Goal> goal,
+                                             Execution mode);
   rclcpp_action::CancelResponse cancel_requested(const std::shared_ptr<GoalHandle> goal);
   void goal_accepted(const std::shared_ptr<GoalHandle> goal);
   static double seconds(Time now, Time before);
@@ -115,7 +122,14 @@ private:
   ServojParam servo_{};
   JTRHD state_handle_{}, control_handle_{}, servo_handle_{};
   bool state_login_{false}, control_login_{false}, servo_login_{false};
-  bool smooth_cancel_{false};
+  bool smooth_cancel_{false}, native_session_{false};
+  Execution mode_{Execution::Stream};
+  double movej_speed_{}, movej_acceleration_{}, movej_jerk_{};
+  double movej_max_span_{};
+  double movel_speed_{}, movel_acceleration_{};
+  std::future<BOOL> native_call_;
+  std::future<NativeLinearPlan> movel_preflight_;
+  std::vector<Joints> native_path_;
   double brake_start_{-1};
   static constexpr double brake_duration_ = .30;
   Time final_servo_returned_{}, settled_since_{};
@@ -127,7 +141,7 @@ private:
   rclcpp::Time goal_stamp_{0, 0, RCL_ROS_TIME};
   std::vector<Point> points_;
   std::shared_ptr<GoalHandle> active_;
-  rclcpp_action::Server<Action>::SharedPtr action_, interruptible_action_;
+  rclcpp_action::Server<Action>::SharedPtr action_, interruptible_action_, movej_action_, movel_action_;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr states_, setpoints_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_,
       trajectory_timing_;
@@ -140,7 +154,7 @@ private:
   Joints servo_velocity_{};
   ServoCommandHistory servo_history_;
   double servo_max_joint_lead_{.08};
-  Time servo_received_{}, servo_quiet_since_{};
+  Time servo_received_{}, servo_reference_start_{}, servo_quiet_since_{};
   int64_t servo_stamp_ns_{0};
   uint64_t read_timeouts_{0};
   uint64_t sends_{0}, reads_{0}, missed_slots_{0}, last_timer_slot_{0};

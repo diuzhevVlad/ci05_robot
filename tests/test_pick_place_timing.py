@@ -8,12 +8,14 @@ from pathlib import Path
 import numpy as np
 import yaml
 from scipy.interpolate import BPoly
+from control_msgs.action import FollowJointTrajectory
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from moveit_msgs.msg import RobotState
 
 from ci05_pick_place.detection import CUBE
 from ci05_pick_place.views import view_coverage
 from ci05_pick_place.reset import reset
-from ci05_pick_place.node import PickPlace, PickupPlanRejected, UnobservableCarry
+from ci05_pick_place.node import PickPlace, PickupPlanRejected, UnobservableCarry, is_movej_path
 from ci05_pick_place.surface import Surface
 from ci05_pick_place.episode import at, demonstrate, lift_to_target, survey, visible_turn_time
 
@@ -22,12 +24,99 @@ from ci05_pick_place.pilz import CUBE_CONTACT_TOLERANCE, PilzPlanner, check_tabl
 from ci05_pick_place.planning import JOINT_SPEED, TCP_SPEED, Planner, scale_timing
 
 
+class NativeMoveJPathTest(unittest.TestCase):
+    def test_accepts_single_line_and_rejects_bends_and_reversal(self):
+        start = np.zeros(6)
+        end = np.array([.18, .12, -.06, 0., 0., 0.])
+        path = np.array([start, end / 2, end])
+        times = np.array([0., .5, 1.])
+        velocities = np.array([start, 1.5 * end, start])
+        accelerations = np.zeros_like(path)
+        self.assertTrue(is_movej_path(path, times, velocities, accelerations, max_span=.19))
+        self.assertFalse(is_movej_path(path, times, velocities, accelerations, max_span=.15))
+        accelerations[1, 5] = .2  # A bend between knots on an otherwise straight path.
+        self.assertFalse(is_movej_path(path, times, velocities, accelerations, max_span=.19))
+        accelerations[1, 5] = 0.
+        velocities[1] *= -1
+        self.assertFalse(is_movej_path(path, times, velocities, accelerations, max_span=.19))
+        velocities[1] = 0.
+        self.assertFalse(is_movej_path(path, times, velocities, accelerations, max_span=.19))
+
+    def test_recording_keeps_timed_action_for_the_same_joint_move(self):
+        path = np.array([np.zeros(6), [.18, .12, -.06, 0., 0., 0.]])
+        times = np.array([0., 1.])
+        node = Mock()
+        node.planner.movej_max_span = .19
+        node.movel.server_is_ready.return_value = False
+        node.movej.server_is_ready.return_value = True
+        node.get_clock.return_value.now.return_value.nanoseconds = 0
+        handle = Mock(accepted=True)
+        handle.goal_id.uuid = bytes(16)
+        result = Mock(status=4)
+        result.result.error_code = 0
+        for bag, client in ((None, node.movej), (Mock(), node.arm)):
+            node.bag = bag
+            with patch('ci05_pick_place.node.resolve', side_effect=[handle, result]):
+                PickPlace.send_trajectory(node, path, times, np.zeros_like(path), np.zeros_like(path))
+            goal = client.send_goal_async.call_args.args[0]
+            self.assertEqual(len(goal.trajectory.points[-1].velocities), 6 if bag else 0)
+        node.movej.send_goal_async.assert_called_once()
+        node.arm.send_goal_async.assert_called_once()
+
+    def test_driver_fault_explains_goal_rejection(self):
+        path = np.array([np.zeros(6), [.3, .2, -.1, 0., 0., 0.]])
+        node = Mock(bag=None)
+        node.movej.server_is_ready.return_value = False
+        node.movel.server_is_ready.return_value = False
+        node.sample.return_value = DiagnosticArray(status=[
+            DiagnosticStatus(level=DiagnosticStatus.ERROR, message='Controller speed limit fault')])
+        handle = Mock(accepted=False)
+        with patch('ci05_pick_place.node.resolve', return_value=handle):
+            with self.assertRaisesRegex(RuntimeError, 'Controller speed limit fault'):
+                PickPlace.send_trajectory(node, path, np.array([0., 1.]), np.zeros_like(path))
+        handle.cancel_goal_async.assert_not_called()
+
+    def test_linear_preflight_decline_reuses_the_original_timed_path(self):
+        start = np.zeros(6)
+        path = np.array([start, [.10, 0., 0., 0., 0., 0.]])
+        times = np.array([0., 1.])
+        node = Mock(bag=None)
+        node.movej.server_is_ready.return_value = False
+        node.movel.server_is_ready.return_value = True
+        node.planner.frames.side_effect = lambda q: ({'gripper_tcp': at(q[:3], np.eye(3))}, None)
+        node.send_trajectory.side_effect = lambda *a, **kw: PickPlace.send_trajectory(node, *a, **kw)
+        node.get_clock.return_value.now.return_value.nanoseconds = 0
+        handle = Mock(accepted=True)
+        rejected = Mock(status=6, result=FollowJointTrajectory.Result(
+            error_code=FollowJointTrajectory.Result.INVALID_GOAL,
+            error_string='original_reason=Native MoveL path check: controller line leaves the checked IK branch'))
+        success = Mock(status=4, result=FollowJointTrajectory.Result())
+        with patch('ci05_pick_place.node.resolve', side_effect=[handle, rejected, handle, success]):
+            node.send_trajectory(path, times, np.zeros_like(path), np.zeros_like(path))
+        assert node.movel.send_goal_async.call_args.args[0].trajectory == node.arm.send_goal_async.call_args.args[0].trajectory
+
+    def test_native_only_decline_does_not_send_a_streamed_goal(self):
+        path = np.array([np.zeros(6), [.10, 0., 0., 0., 0., 0.]])
+        node = Mock(bag=None, native_only=True)
+        handle = Mock(accepted=True)
+        rejected = Mock(status=6, result=FollowJointTrajectory.Result(
+            error_code=FollowJointTrajectory.Result.INVALID_GOAL,
+            error_string='original_reason=Native MoveL path check: controller line leaves the checked IK branch'))
+        with patch('ci05_pick_place.node.resolve', side_effect=[handle, rejected]):
+            with self.assertRaisesRegex(RuntimeError, 'controller line leaves the checked IK branch'):
+                PickPlace.send_trajectory(node, path, np.array([0., 1.]), np.zeros_like(path), np.zeros_like(path))
+        node.movel.send_goal_async.assert_called_once()
+        node.arm.send_goal_async.assert_not_called()
+        node.movej.send_goal_async.assert_not_called()
+        node.retreat.send_goal_async.assert_not_called()
+
+
 class CarryViewTest(unittest.TestCase):
     def setUp(self):
         self.node = Mock()
         self.node.planner.frames.side_effect = lambda q, opening=1.: (
             {'gripper_tcp': at(q[:3], np.eye(3))}, None)
-        self.node.planner.execution_timing.side_effect = lambda motion: motion
+        self.node.planner.execution_timing.side_effect = lambda motion, *, reduced_speed=False: motion
         self.node.planner.geometry = {}
         self.node.planner.workspace = dict(center=[.4, .15], yaw=0.,
                                            table_plane=dict(origin_xy=[0., 0.], z_m=0., slope_xy=[0., 0.]))
@@ -119,6 +208,7 @@ class TabletopReplanTest(unittest.TestCase):
 
     def test_retry_changes_geometry_and_preserves_goal(self):
         p = Mock()
+        p.prefer_linear = False
         q, pose = np.zeros(6), np.eye(4)
         steps = [('PTP', pose)]
         p._route.side_effect = [ValueError('long turn'), 'short plan']
@@ -345,7 +435,7 @@ class TcpSpeedTest(unittest.TestCase):
         p.route.return_value = path, times
         p.cartesian_trajectory.return_value = path, times, path * 0, path * 0
         p.line.return_value = path, times
-        p.execution_timing.side_effect = lambda motion: scale_timing(motion, 5.)
+        p.execution_timing.side_effect = lambda motion, *, reduced_speed=False: scale_timing(motion, 5.)
         with (patch('ci05_pick_place.episode.object_view') as view, patch('ci05_pick_place.episode.update_scene') as scene,
               patch('ci05_pick_place.episode.observation_start') as overview):
             # Planning the next view must finish before physical pickup.
@@ -426,7 +516,7 @@ class TcpSpeedTest(unittest.TestCase):
         times = np.array([0., 4.])
         p.route.side_effect = [(path, times)] * 3
         p.cartesian_trajectory.return_value = path, np.array([0., 1.]), path * 0, path * 0
-        p.execution_timing.side_effect = lambda motion: scale_timing(motion, 5.)
+        p.execution_timing.side_effect = lambda motion, *, reduced_speed=False: scale_timing(motion, 5.)
         p.lower, p.upper = self.planner.lower, self.planner.upper
         view = self.planner.frames(q)[0]['gripper_tcp']
         cube = view[:3, 3] - [0., 0., .007]
