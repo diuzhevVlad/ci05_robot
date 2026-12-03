@@ -72,6 +72,19 @@ def cube_view(motion, cube, start):
     raise MissingSurveyDetection('No cube-centered camera view inside the calibrated TCP footprint')
 
 
+def point_tool_at(point, object_center, final_orientation, blend):
+    """Tilt TCP +Z toward the object while preserving the endpoint orientation nearby."""
+    forward = final_orientation[:, 2]
+    direction = object_center - point
+    axis = np.cross(forward, direction)
+    length = np.linalg.norm(axis)
+    if length < 1e-9 or blend == 0.:
+        return final_orientation
+    angle = np.arctan2(length, forward @ direction)
+    tilt = min(angle, np.deg2rad(25.)) * blend
+    return Rotation.from_rotvec(axis * (tilt / length)).as_matrix() @ final_orientation
+
+
 def grasp(motion, start, cube, yaw):
     n = motion.node
     hint = cube
@@ -106,11 +119,13 @@ def grasp(motion, start, cube, yaw):
         if pick is None:
             if point[2] < motion.table.height(point[:2]) + .080 and point[2] < view[2, 3]:
                 return at(np.r_[point[:2], view[2, 3]], axes.as_matrix())
-            return view
+            blend = smoothstep(np.linalg.norm(point - view[:3, 3]) / .080)
+            return at(view[:3, 3], point_tool_at(point, hint, view[:3, :3], blend))
         xy = np.linalg.norm(point[:2] - cube[:2])
         tilt = (Rotation.from_matrix(pick[:3, :3]) * axes.inv()).magnitude()
         # Align the open fingers above the cube before lowering.
-        goal = pick.copy()
+        blend = smoothstep((xy - .010) / .060)
+        goal = at(pick[:3, 3], point_tool_at(point, cube, pick[:3, :3], blend))
         goal[2, 3] += .060 * smoothstep(max((xy - .002) / .040, (tilt - .025) / .18))
         return goal
 
@@ -131,7 +146,7 @@ def grasp(motion, start, cube, yaw):
     n.grip('Grasp', CUBE_GRASP_TARGET, motion.table, guard=motion.ready, on_wait=motion.hold_step)
     n.holding()
     motion.carrying = True
-    return cube, yaw, pick[:3, :3]
+    return cube, yaw, pick[:3, 2]
 
 
 def retreat_until_visible(motion, start, grasp_point, grip_axes, held, target):
@@ -173,29 +188,34 @@ def transfer(motion, start, cube, yaw, target):
         n.bag.start_servo()
         n.event('servol')
         n.event('start')
-    cube, yaw, orient = grasp(motion, start, cube, yaw)
+    cube, yaw, tool_axis = grasp(motion, start, cube, yaw)
     n.event('grasp')
     grasp_point, grip_axes = motion.feedback()
     offset = grip_axes.inv().apply(cube - grasp_point)
     n.event('carry_start')
     corners = np.array([(x, y, z) for x in (-.5, .5) for y in (-.5, .5) for z in (-.5, .5)]) * CUBE
-    held = grip_axes.inv().apply(corners @ motion.table.axes(yaw).T + cube - grasp_point)
+    cube_axes = motion.table.axes(yaw)
+    held = grip_axes.inv().apply(corners @ cube_axes.T + cube - grasp_point)
     retreat_until_visible(motion, start, grasp_point, grip_axes, held, target)
     n.event('target_visible')
-    drop = target + [0., 0., CUBE/2 + RELEASE_CLEARANCE]
-    release = neutral_wrist_pose(motion.planner, n.joints(), drop, orient[:, 2], offset)
+    drop = target + [0., 0., CUBE / 2 + RELEASE_CLEARANCE]
+    release = neutral_wrist_pose(motion.planner, n.joints(), drop, tool_axis, offset)
+    release_axes = Rotation.from_matrix(release[:3, :3])
 
     def place(actual):
         point, axes = actual
         held_center = point + axes.apply(offset)
-        distance = np.linalg.norm(held_center[:2]-target[:2])
-        goal = release.copy()
-        # Taper transit clearance while following the tabletop slope.
-        goal[2, 3] += .060 * smoothstep(distance / .150)
+        distance = np.linalg.norm(held_center[:2] - target[:2])
+        angle = (release_axes * axes.inv()).magnitude()
+        xy = np.linalg.norm(point[:2] - release[:2, 3])
+        blend = smoothstep((xy - .010) / .060)
+        goal = at(release[:3, 3], point_tool_at(point, target, release[:3, :3], blend))
+        # Keep transit clearance until both position and orientation are aligned.
+        goal[2, 3] += .060 * smoothstep(max((distance - .002) / .150, (angle - .025) / .18))
         goal[2, 3] += max(0., motion.table.height(held_center[:2])-target[2]) * smoothstep(distance / (PAPER_SIDE/2))
         return goal
 
-    motion.drive('Carry and descend to release while neutralizing wrist', place, neutral=True)
+    motion.drive('Approach target and descend to release', place, neutral=True)
     n.grip('Release', 0, motion.table, guard=motion.ready,
            on_wait=lambda: motion.hold_step(check_contact=False))
     motion.carrying = False

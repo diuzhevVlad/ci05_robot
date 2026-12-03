@@ -23,10 +23,9 @@ class CubeResetTest(unittest.TestCase):
         cube = np.array([.40, -.10, .025])
         low, high = [.2, -.35], [.65, .25]
         for _ in range(300):
-            xy, yaw = sample_reset_pose(rng, cube, dict(low=low, high=high))
+            xy = sample_reset_pose(rng, cube, dict(low=low, high=high))
             self.assertTrue(np.all(low <= xy) and np.all(xy <= high))
             self.assertTrue(.15 <= np.linalg.norm(xy - cube[:2]) <= .30)
-            self.assertLessEqual(abs(yaw), math.pi / 4)
         with self.assertRaises(ValueError):
             sample_reset_pose(rng, cube, dict(low=cube[:2] - .02, high=cube[:2] + .02))
 
@@ -80,7 +79,7 @@ class CubeResetTest(unittest.TestCase):
         workspace = dict(center=center, yaw=yaw)
         farthest = 0.
         for _ in range(500):
-            xy, _ = sample_reset_pose(rng, cube, workspace)
+            xy = sample_reset_pose(rng, cube, workspace)
             self.assertTrue(np.all(abs(axes.T @ (xy - center)) <= [.56, .26]))
             distance = np.linalg.norm(xy - cube[:2])
             self.assertTrue(.15 <= distance <= .30)

@@ -12,9 +12,8 @@ from .node import (
     CUBE_GRASP_TARGET, MissingSurveyDetection, PickupPlanRejected, UnobservableCarry, WaitTimeout,
     is_movel_path, joint_trajectory,
 )
-from .pilz import NativeJointMotion, blend_radius, table_box, update_scene
+from .pilz import blend_radius, table_box, update_scene
 from .planning import JOINT_SPEED, TCP_SPEED, neutral_wrist_pose, rotation
-from .random_start import observation_start
 from .table_camera import base_edge_retreat, cube_search_region, table_bounds
 from .views import camera_model, object_view, unoccluded, view_coverage
 from .recording import MAX_FRAME_AGE_MS, TRAINING_HZ, recording_path, record_episode
@@ -189,12 +188,12 @@ def demonstrate(node, output=None):
     home = node.joints()
     cube, yaw, target, orient, target_yaw = survey(node, home)
     try:
-        transfer(node, cube, yaw, target, orient, 0., output, target_yaw=target_yaw)
+        transfer(node, cube, yaw, target, orient, target_yaw, output)
     except UnreachableDestination as error:
         raise UnobservableCarry(f'Layout rejected before pickup: {error}') from error
 
 
-def preview_exit(node, release_q, release, above_place, target, yaw, floor, placing_on_target, known_paper):
+def preview_exit(node, release_q, release, above_place, target, yaw, floor):
     """Plan from the future placement, then restore the carry scene even on a rejected candidate."""
     p = node.planner
     saved_objects, saved_attached = p.objects, p.attached
@@ -202,10 +201,7 @@ def preview_exit(node, release_q, release, above_place, target, yaw, floor, plac
     try:
         p.place(placed, yaw)
         up = p.line(release_q, above_place[:3, 3], release[:3, :3], floor, 1.)
-        if placing_on_target:
-            view = (object_view(node, up[0][-1], target, floor, 1., radius=.065),)
-        else:
-            view = observation_start(node, up[0][-1], 1., placed, known_paper)
+        view = object_view(node, up[0][-1], target, floor, 1., radius=.065)
         return up, view
     finally:
         p.objects, p.attached = saved_objects, saved_attached
@@ -213,14 +209,13 @@ def preview_exit(node, release_q, release, above_place, target, yaw, floor, plac
         update_scene(p.client, table_box(*p.table_center, floor, p.table_yaw), saved_objects)
 
 
-def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target_yaw=None, known_paper=None):
-    """Plan pickup and transfer before starting the demonstration or reset."""
+def transfer(node, cube, yaw, target, orient, target_yaw, output=None):
+    """Plan pickup and transfer before starting the demonstration."""
     p = node.planner
     pick_floor, place_floor = cube[2] - CUBE / 2, target[2]
     floor = Surface.from_workspace(p.workspace)
     transit = max(floor.height(cube[:2]), floor.height(target[:2]), pick_floor, place_floor)
     above_pick, pick = pickup_poses(cube, orient, transit)
-    placing_on_target = target_yaw is not None
 
     def prepare(q, steps, opening, *, neutral_carry=False):
         path, times = p.route(q, steps, floor, opening)
@@ -230,79 +225,52 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
         return trajectory
 
     def prepare_linear(q, poses, opening):
-        required = p.native_only is True
-        if output or (p.prefer_linear is not True and not required):
+        if output or p.prefer_linear is not True:
             return None
         motions = []
         try:
             for pose in poses:
-                # The controller schedules translation and rotation separately.
-                # At the checked waypoints, align in joint space before translating.
-                if required:
-                    for turn in p.native_turn(q, pose[:3, :3], floor, opening):
-                        p.check_work_surface(turn, opening, floor)
-                        motions.append(turn)
-                        q = turn[0][-1]
                 motion = p.line(q, pose[:3, 3], pose[:3, :3], floor, opening)
                 p.check_work_surface(motion, opening, floor)
-                if not required and not is_movel_path(p, *motion):
+                if not is_movel_path(p, *motion):
                     return None
                 motions.append(motion)
                 q = motion[0][-1]
         except ValueError as error:
-            if required:
-                raise
             node.get_logger().info(f'Independent LIN segments unavailable: {error}')
             return None
         return tuple(motions)
-
-    def time_motion(motion):
-        timed = p.execution_timing(motion, reduced_speed=bool(output))
-        return NativeJointMotion(*timed) if isinstance(motion, NativeJointMotion) else timed
 
     start_q = node.joints()
     try:
         pickup = (prepare_linear(start_q, (above_pick, pick), 1.) or
                   (prepare(start_q, [('PTP', above_pick), ('LIN', pick)], 1.),))
     except ValueError as error:
-        if placing_on_target:
-            raise PickupPlanRejected(f'Pickup approach rejected before execution: {error}') from error
-        raise
+        raise PickupPlanRejected(f'Pickup approach rejected before execution: {error}') from error
     grasp_q = pickup[-1][0][-1]
     grasp = p.frames(grasp_q)[0]['gripper_tcp']
-    if placing_on_target:
-        offset = grasp[:3, :3].T @ (cube - grasp[:3, 3])
-        try:
-            release = neutral_wrist_pose(p, grasp_q, target + [0., 0., CUBE / 2 + RELEASE_CLEARANCE], grasp[:3, 2], offset)
-        except ValueError as error:
-            raise UnreachableDestination(f'Target release: {error}') from error
-        delta = release[:3, :3] @ grasp[:3, :3].T
-        turn_angle = math.atan2(delta[1, 0], delta[0, 0])
-    else:
-        release = release_pose(grasp, cube, target, turn_angle)
+    offset = grasp[:3, :3].T @ (cube - grasp[:3, 3])
+    try:
+        release = neutral_wrist_pose(p, grasp_q, target + [0., 0., CUBE / 2 + RELEASE_CLEARANCE], grasp[:3, 2], offset)
+    except ValueError as error:
+        raise UnreachableDestination(f'Target release: {error}') from error
+    delta = release[:3, :3] @ grasp[:3, :3].T
+    turn_angle = math.atan2(delta[1, 0], delta[0, 0])
     above_place = at(release[:3, 3] + [0, 0, .060], release[:3, :3])
     opening = .375
-    approach = [('LIN' if placing_on_target else 'PTP', above_place), ('LIN', release)]
+    approach = [('LIN', above_place), ('LIN', release)]
     p.attach(grasp, cube, yaw)
     try:
         p.check_carry_start(grasp_q, opening)
-        if placing_on_target:
-            carry_for_validation, carry, turn = lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw,
-                                         transit, opening, approach, recording=bool(output))
-            carry_geometry, carry_motions = (carry_for_validation,), (carry,)
-        else:
-            carry_geometry = (prepare_linear(grasp_q, (above_pick, above_place, release), opening) or
-                              (prepare(grasp_q, [('LIN', above_pick), *approach], opening),))
-            carry_motions = tuple(time_motion(motion) for motion in carry_geometry)
-        up, next_view = preview_exit(node, carry_motions[-1][0][-1], release, above_place, target, yaw + turn_angle,
-                                     floor, placing_on_target, known_paper)
+        carry_geometry, carry, turn = lift_to_target(node, prepare, grasp_q, grasp, cube, yaw, target, target_yaw,
+                                                    transit, opening, approach, recording=bool(output))
+        up, next_view = preview_exit(node, carry[0][-1], release, above_place, target, yaw + turn_angle, floor)
     except ValueError as error:
         raise UnreachableDestination(str(error)) from error
     finally:
         p.attached = []
-    pickup_motions = tuple(time_motion(motion) for motion in pickup)
-    preview = [RobotTrajectory(joint_trajectory=joint_trajectory(*motion))
-               for motion in (*pickup_motions, *carry_motions)]
+    pickup_motions = tuple(p.execution_timing(motion, reduced_speed=bool(output)) for motion in pickup)
+    preview = [RobotTrajectory(joint_trajectory=joint_trajectory(*motion)) for motion in (*pickup_motions, carry)]
     pickup_start = pickup_motions[0][0][0]
     node.display.publish(DisplayTrajectory(trajectory_start=p.state(pickup_start, 1.), trajectory=preview))
     node.confirm('Demonstration')
@@ -313,10 +281,7 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
             raise ValueError(f'Pickup requires open jaws, measured opening {opening_before_pick:.1%}')
         node.event('start')
         for motion in pickup_motions:
-            if isinstance(motion, NativeJointMotion):
-                node.send_trajectory(*motion, native_movej=True)
-            else:
-                node.send_trajectory(*motion)
+            node.send_trajectory(*motion)
         measured_tcp = p.frames(node.joints())[0]['gripper_tcp'][:3, 3]
         node.get_logger().info(
             f'Grasp in base_link (mm): cube={(1000*cube).round(1)}, requested TCP={(1000*pick[:3, 3]).round(1)}, '
@@ -329,30 +294,21 @@ def transfer(node, cube, yaw, target, orient, turn_angle, output=None, *, target
         node.holding()
         if actual_opening != opening:
             try:
-                for motion in carry_geometry:
-                    p.validate_motion(motion, actual_opening)
-                    p.check_work_surface(motion, actual_opening, floor)
+                p.validate_motion(carry_geometry, actual_opening)
+                p.check_work_surface(carry_geometry, actual_opening, floor)
             except ValueError as error:
                 raise ValueError(f'Carry rejected after grasp (jaw opening {actual_opening:.1%}): {error}') from error
         node.confirm('Carry')
-        if placing_on_target:
-            node.event(f'planned_turn_offset_ns {round(turn * 1e9)}')
+        node.event(f'planned_turn_offset_ns {round(turn * 1e9)}')
         node.event('carry_start')
-        for motion in carry_motions:
-            node.holding()
-            if isinstance(motion, NativeJointMotion):
-                node.send_trajectory(*motion, stop_when=node.holding, native_movej=True)
-            else:
-                node.send_trajectory(*motion, stop_when=node.holding)
+        node.holding()
+        node.send_trajectory(*carry, stop_when=node.holding)
         node.grip('Release', 0, floor, node.holding)
         node.event('release')
         node.event('task_end')
         p.place(target + [0, 0, CUBE / 2], yaw + turn_angle)
         update_scene(p.client, table_box(*p.table_center, floor, p.table_yaw), p.objects)
-        if not placing_on_target:
-            node.move('Retract', up, table=floor, opening=1.)
-            return next_view
-        arrived = node.move('Inspect placement', up, *next_view, table=floor, opening=1.)
+        arrived = node.move('Inspect placement', up, next_view, table=floor, opening=1.)
         node.event('inspection')
         result = placement_result(node, arrived)
         node.event('result ' + result)

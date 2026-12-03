@@ -39,6 +39,7 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
     home = home_pose[:3, 3]
     floor = home[2] - .12
     cube = np.r_[home[:2] + [.02, .01], floor + .020]
+    cube_yaw, target_yaw = .16, .43
     camera_down = grasp_orientation(home_pose, 0.)[:2, 0]
     target = np.r_[home[:2] + .14 * camera_down, floor]
     with TemporaryDirectory() as temp:
@@ -77,14 +78,20 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
         glimpse_tcp = None
         diag = node.create_publisher(DiagnosticArray, '/test/grip_status', 1)
         feedback, commands, accepted_targets = [], [], []
+        command_axes = []
         node.create_subscription(PoseStamped, '/iimt_ros2_driver/servol_accepted',
                                  lambda m: accepted_targets.append((time.monotonic(), components(m.pose))), 10)
+        measured_axes = None
+
         def measured(m):
-            feedback.append(components(m.pose)[0])
+            nonlocal measured_axes
+            point, measured_axes = components(m.pose)
+            feedback.append(point)
         node.create_subscription(PoseStamped, '/iimt_ros2_driver/servol_tcp', measured, qos_profile_sensor_data)
 
         def command(m):
             commands.append((time.monotonic(), m.data, feedback[-1].copy()))
+            command_axes.append(measured_axes)
         node.create_subscription(UInt16, '/test/grip_command', command, 1)
 
         def sensors():
@@ -109,10 +116,11 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
             m = DiagnosticArray(status=[status])
             m.header.stamp = stamp
             diag.publish(m)
-            def publish_pose(pub, xyz):
+            def publish_pose(pub, xyz, yaw):
                 pose = PoseStamped()
                 pose.header.stamp, pose.header.frame_id = stamp, 'base_link'
-                pose.pose.orientation.w = 1.
+                pose.pose.orientation.z = np.sin(yaw / 2)
+                pose.pose.orientation.w = np.cos(yaw / 2)
                 pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = xyz.tolist()
                 pub.publish(pose)
 
@@ -125,14 +133,14 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
                     # The full pose is available only in transit. The rough
                     # view is about 100 mm from home in this fixture.
                     if feedback and not no_close_pose and .030 < np.linalg.norm(feedback[-1] - home) < .065:
-                        publish_pose(cube_pub, cube)
+                        publish_pose(cube_pub, cube, cube_yaw)
                 elif not no_start_cube:
-                    publish_pose(cube_pub, cube)
+                    publish_pose(cube_pub, cube, cube_yaw)
                 if not no_start_target:
-                    publish_pose(target_pub, target)
+                    publish_pose(target_pub, target, target_yaw)
             if record and len(commands) == 2 and not moving:
-                publish_pose(target_pub, target)
-                publish_pose(cube_pub, target + [0., 0., .020])
+                publish_pose(target_pub, target, target_yaw)
+                publish_pose(cube_pub, target + [0., 0., .020], target_yaw)
             if closing and feedback:
                 # The clipped centroid is deliberately offset. Only the saved
                 # starting pose can produce the expected release position.
@@ -187,6 +195,11 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
             assert commands, 'No grasp command'
             np.testing.assert_allclose(commands[0][2][:2], cube[:2], atol=.001)
             assert floor+.022 <= commands[0][2][2] <= floor+.025, commands[0][2]
+            def heading_error(direction, yaw):
+                error = np.arctan2(direction[1], direction[0]) - yaw
+                return abs((error + np.pi / 4) % (np.pi / 2) - np.pi / 4)
+
+            assert heading_error(command_axes[0].apply([1, 0, 0]), cube_yaw) < .03
             approach = [pose[0] for t, pose in accepted_targets if t < commands[0][0]]
             assert any(np.linalg.norm(p1[:2]-p0[:2]) > .0005 and p1[2] < p0[2]-.0005
                        and np.linalg.norm(p1[:2]-cube[:2]) < .04
@@ -219,6 +232,10 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
             assert max(xyz[2] for xyz in carry) < home[2] - .005, 'Placement should start before reaching home'
             assert [c[1] for c in commands] == [CUBE_GRASP_TARGET, 0], commands
             np.testing.assert_allclose(commands[1][2], target + [0, 0, .038], atol=.005)
+            placement_steps = [pose for t, pose in accepted_targets if glimpse_time < t < commands[1][0]]
+            assert any(np.linalg.norm(p1 - p0) > .0005 and (r1 * r0.inv()).magnitude() > .001
+                       for (p0, r0), (p1, r1) in zip(placement_steps, placement_steps[1:])), (
+                'Expected simultaneous position and orientation corrections during placement')
             if record:
                 dest = Path(temp) / 'exported'
                 meta = export(bag, dest)

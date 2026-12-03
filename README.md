@@ -110,7 +110,7 @@ Eligible joint-space lines can use native MoveJ with a longest axis displacement
 
 The driver checks for standby before the first native move in a session. After streamed motion has settled, it sends Stop and clears the controller queue if the controller is still in automatic mode, then verifies standby before dispatching a native move.
 
-`random_start` and `reset_cube` use native controller commands exclusively. They solve and collision-check the controller's tool-frame lines before dispatch. Reset separates tool alignment at clearance waypoints into checked short MoveJ commands and monitors grip contact during carry. The [motion troubleshooting guide](docs/ci05-collection.md#motion-and-feedback-troubleshooting) describes how to interpret path and execution errors.
+`random_start` and `reset_cube` use native controller commands exclusively. They solve and collision-check the controller's tool-frame lines before dispatch. Reset uses three MoveL segments for pickup and placement and monitors grip contact during lift and carry. If it starts low and the cube pose is missing, it first offsets the camera with one MoveL. The [motion troubleshooting guide](docs/ci05-collection.md#motion-and-feedback-troubleshooting) describes how to interpret path and execution errors.
 
 ### Continuous collection
 
@@ -120,7 +120,7 @@ With bringup running and the table calibrated, start with empty jaws and run:
 pixi run ros2 run ci05_pick_place collect
 ```
 
-Each cycle resets the cube and moves to the prevalidated starting view with `reset_cube -y --next-start`, then records `pick_place`. A reset survey miss triggers one retry from a random view. Pick survey misses trigger another starting view. A rejected pickup approach gets one further attempt from a new view. A survey miss or pickup rejection on that attempt ends collection. If the lift cannot reveal the target before the turn, the collector resets the cube and retries the same episode number. Other reset, planning, motion or recording failures end the loop. Ctrl+C stops collection. The optional directory defaults to `recordings/`. Numbering starts after the highest existing episode number, including recognized outcome suffixes.
+Each cycle resets the cube and moves to a random starting view with `reset_cube -y --next-start`, then records `pick_place`. A missing reset cube pose triggers one retry from a random view. Pick survey misses trigger another starting view. A rejected pickup approach gets one further attempt from a new view. A survey miss or pickup rejection on that attempt ends collection. If the lift cannot reveal the target before the turn, the collector resets the cube and retries the same episode number. Other reset, planning, motion or recording failures end the loop. Ctrl+C stops collection. The optional directory defaults to `recordings/`. Numbering starts after the highest existing episode number, including recognized outcome suffixes.
 
 ## Reset the cube between episodes
 
@@ -130,7 +130,7 @@ Stand facing a long edge. Place the target cut along the dashed 106 mm square at
 ros2 run ci05_pick_place reset_cube --teach-footprint
 ```
 
-The detected square and surrounding depth establish the XY footprint. Teaching the footprint again clears the previous plane. Depth around its four sides identifies the two inward directions. The tabletop measures 1.22 × 0.62 m. The 50 mm center-to-edge margin leaves 1.12 × 0.52 m for sampling cube centers. The placement planner checks reachability for each candidate. Calibration is saved in `~/.config/ci05_pick_place/workspace.json` (or under `XDG_CONFIG_HOME`). Repeat if the work surface or robot base moves.
+The detected square and surrounding depth establish the XY footprint. Teaching the footprint again clears the previous plane. Depth around its four sides identifies the two inward directions. The tabletop measures 1.22 × 0.62 m. The 50 mm center-to-edge margin leaves 1.12 × 0.52 m for sampling cube centers. Each commanded MoveL retains its native path checks. Calibration is saved in `~/.config/ci05_pick_place/workspace.json` (or under `XDG_CONFIG_HOME`). Repeat if the work surface or robot base moves.
 
 With the XY footprint taught, run `ros2 run ci05_pick_place reset_cube --teach` to fit a tabletop plane. Print the [A4 ChArUco board](docs/charuco-a4.pdf) at 100% scale and check that one square measures 35 mm. Lay the whole sheet flat near each of three distinct corners. The board center supplies the sample point, so its edges can sit back from the corner. Aim the wrist camera manually, keep a similar orientation at each corner and answer `y` when stationary. The script measures 12 fresh RGB poses per corner using image-time TF. A failed measurement can be retried in place. The measured plane is saved in `table_plane` and shown as the cyan outline in Foxglove after the marker node loads this version. Use `ros2 run ci05_pick_place reset_cube --check-plane` at the unused fourth corner for an independent signed height residual. The RGB target projection, MoveIt collision box, link and cube clearance checks, ServoL driver and safety layer use this plane across the XY footprint. Restart bringup after calibration to reload the ServoL workspace.
 
@@ -140,7 +140,7 @@ Keep the combined bringup running for reset and random start. After recording a 
 ros2 run ci05_pick_place reset_cube
 ```
 
-The reset samples a reachable destination 150–300 mm from the measured cube center, with a relative yaw between −45° and +45°. Before pickup, each candidate must admit a retract, an overview that sees the placed cube, and a close survey reachable from that overview. Failed candidates are resampled. It may place the cube on the paper. Like `pick_place`, it approaches the rough center, waits for a fresh RGB-D cube pose after arrival, and plans the descent using the refined center and yaw. Pilz checks the transfer before closing the jaws and models the attached cube during lift, transfer and descent. Use `-y` to skip step confirmations. Keep resets outside the recorded task episode. Use the next episode’s observed cube pose as its initial state.
+Start with open jaws. If the wrist starts low and the detector lacks a full cube pose, reset makes one fixed-orientation MoveL to bring the last placement area into view. It waits for a new full cube pose there before grasping. Reset samples one destination 150–300 mm from the cube center. It moves to grasp height, closes the jaws, lifts straight up, moves straight to the sampled release pose and opens the jaws. Lift and placement keep the pickup orientation. Pass `--next-start` to append the same single MoveL as `random_start`. Use `-y` to skip step confirmations. Keep resets outside the recorded task episode.
 
 ## Random starting view
 
@@ -150,9 +150,7 @@ After resetting the cube and before starting the next recording, run:
 ros2 run ci05_pick_place random_start
 ```
 
-Confirm `Start?` to execute the route, or pass `-y`. If the TCP starts below 130 mm above the tabletop, a fixed-orientation MoveL brings it to clearance and toward the calibrated edge nearest the base. The nominal sideways displacement is 80 mm, with 140 mm and 40 mm alternatives, clipped to leave 50 mm of edge clearance. Checked short MoveJ moves then bring `joint6` to within 0.003 rad of zero as needed. The final MoveL keeps the orientation at the end of the retreat, or the initial orientation if there was no retreat.
-
-The command uses the saved table calibration, rectified ZED left-camera intrinsics, and wrist mount TF. It verifies at least 50% table coverage in the usable image. A checked view of both the cube and paper allows 35% coverage. Known object patches must fit in the image and clear the jaws. The cube position can come from a fresh detection or the last placement registered in MoveIt. The ServoL expert acquires the target pose and either a full cube pose or a coarse cube center from the resulting view. The command moves only the arm.
+With the wrist camera facing the tabletop, the command samples a view near the table center and biases it toward the available object positions. It commands one fixed-orientation MoveL after confirmation, or immediately with `-y`. The next task uses the live detections from that view.
 
 ## Wrist model
 
@@ -225,9 +223,9 @@ Start from the demonstration view with open, empty jaws and both the stationary 
 pixi run ros2 run ci05_pick_place servol_expert
 ```
 
-Confirm once, or pass `-y` to start immediately. The expert saves the starting wrist pose and a fresh RGB-D target pose. One PID approach aligns the open jaws and descends to a full cube pose. If only a coarse cube center is available at startup, the same PID brings the camera closer and switches to the grasp as soon as a fresh full cube pose arrives. If the camera reaches the close view first, the expert waits there for up to three seconds for that pose. The measured tabletop plane sets the clearance for jaw closure. The expert confirms the grasp pose in three consecutive TCP measurements before closing.
+Confirm once, or pass `-y` to start immediately. The expert saves the starting wrist pose and a fresh RGB-D target pose. One PID approach points TCP +Z from the measured wrist position toward the cube, then blends to the grasp orientation as the jaws approach. If only a coarse cube center is available at startup, the same PID brings the camera closer and switches to the grasp as soon as a fresh full cube pose arrives. If the camera reaches the close view first, the expert waits there for up to three seconds for that pose. The measured tabletop plane sets the clearance for jaw closure. The expert confirms the grasp pose in three consecutive TCP measurements before closing.
 
-After confirmed contact, the expert lifts and retreats toward the starting pose. Once the held cube clears the tabletop, a fresh partial or full target detection near the saved target center triggers placement. The PID drives to the saved placement position, neutralizes joint6 and opens the jaws at the confirmed release pose. If the cue is still missing at the starting pose, the expert holds for up to three seconds and exits with the jaws closed.
+After confirmed contact, the expert lifts and retreats toward the starting pose. Once the held cube clears the tabletop, a fresh partial or full target detection near the saved target center triggers placement. The position and orientation PID points the tool toward the saved target center as it approaches. Near the target it blends to the wrist-neutral release pose, then opens the jaws after confirming arrival. Look-at tilt is limited to 25 degrees from the final orientation. If the cue is still missing at the starting pose, the expert holds for up to three seconds and exits with the jaws closed.
 
 The expert publishes local TCP increments on `/vla/tcp_delta` at up to 10 Hz. Each step advances from the last acknowledged reference, with limits of 6 mm and 0.035 rad per 100 ms. The same profile applies from the initial grasp approach in recorded and standalone runs, with velocity ramps of 0.15 m/s² and 0.75 rad/s². Measured TCP feedback controls approach height and confirms arrival. The driver and table guard also limit motion. Position gains default to `--kp 2.5 --ki 0 --kd 0.05`. The rotation gains inherit these values and can be overridden with `--rot-kp`, `--rot-ki` and `--rot-kd`. During jaw motion and while waiting for a detection, the expert periodically sends an acknowledged zero increment to hold position.
 

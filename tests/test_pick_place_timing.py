@@ -15,7 +15,9 @@ from moveit_msgs.msg import RobotState
 from ci05_pick_place.detection import CUBE
 from ci05_pick_place.views import view_coverage
 from ci05_pick_place.reset import reset
-from ci05_pick_place.node import PickPlace, PickupPlanRejected, UnobservableCarry, is_movej_path
+from ci05_pick_place.node import (
+    MissingSurveyDetection, PickPlace, PickupPlanRejected, UnobservableCarry, WaitTimeout, is_movej_path,
+)
 from ci05_pick_place.surface import Surface
 from ci05_pick_place.episode import at, demonstrate, lift_to_target, survey, visible_turn_time
 
@@ -417,54 +419,57 @@ class TcpSpeedTest(unittest.TestCase):
         np.testing.assert_array_equal(saved, target)
         self.assertEqual(orientation.shape, (3, 3))
 
-    def test_reset_moves_directly_from_survey_to_pick_and_retracts(self):
+    def test_reset_runs_three_movel_segments_without_a_survey_or_retract(self):
         node = Mock()
         q = np.array([2.64, -.88, .91, -1.60, -1.57, -.13])
-        cube = np.array([.4, -.1, .0095])  # Depth puts the cube base 10.5 mm below the taught table.
+        cube = np.array([.4, -.1, .02])
         node.joints.return_value = q
-        node.approach_center.return_value = cube
-        node.fresh.return_value = None
-        node.settled_pose.return_value = cube, .1
+        node.observation.return_value = cube, .1
         node.opening.side_effect = [1., .3701]
+        node.jaw_clearance.return_value = .01
         p = node.planner
         p.workspace = dict(center=cube[:2], yaw=0., table_plane=dict(origin_xy=[0., 0.], z_m=0., slope_xy=[0., 0.]))
         p.frames.side_effect = self.planner.frames
         p.table_center, p.table_yaw = cube[:2], 0.
-        p.state.return_value = RobotState()
-        path, times = np.stack([q, q]), np.array([0., 1.])
-        p.route.return_value = path, times
-        p.cartesian_trajectory.return_value = path, times, path * 0, path * 0
-        p.line.return_value = path, times
-        p.execution_timing.side_effect = lambda motion, *, reduced_speed=False: scale_timing(motion, 5.)
-        with (patch('ci05_pick_place.episode.object_view') as view, patch('ci05_pick_place.episode.update_scene') as scene,
-              patch('ci05_pick_place.episode.observation_start') as overview):
-            # Planning the next view must finish before physical pickup.
-            def check_next_view(*args):
-                node.send_trajectory.assert_not_called()
-                scene.reset_mock()
-                if overview.call_count == 1:
-                    raise ValueError('No reachable view')
-            def recheck_carry(motion, opening):
-                scene.assert_called_once()
-                table = scene.call_args.args[1]
-                surface = table.primitive_poses[0].position.z + table.primitives[0].dimensions[2] / 2
-                self.assertAlmostEqual(surface, p.route.call_args.args[2].height(cube[:2]))
-                self.assertAlmostEqual(opening, .3701)
-            overview.side_effect = check_next_view
-            p.validate_motion.side_effect = recheck_carry
+        p.line.side_effect = ['approach', 'lift', 'carry']
+        xy = np.array([.58, -.1])
+        with (patch('ci05_pick_place.reset.sample_reset_pose', return_value=xy),
+              patch('ci05_pick_place.reset.update_scene')):
             reset(node)
-        p.validate_motion.assert_called_once()
-        self.assertAlmostEqual(p.route.call_args_list[0].args[1][-1][1][2, 3], cube[2] + .007)
-        np.testing.assert_allclose(p.attach.call_args.args[1], cube)
-        self.assertAlmostEqual(p.place.call_args.args[0][2], .020)
-        self.assertEqual(overview.call_count, 2)
-        self.assertEqual(view.call_count, 1)
-        self.assertEqual([call.args[0] for call in node.move.call_args_list], ['View cube', 'Retract'])
-        self.assertEqual([[kind for kind, _ in call.args[1]] for call in p.route.call_args_list],
-                         [['PTP', 'LIN'], ['LIN', 'PTP', 'LIN']] * 2)
-        self.assertEqual(node.send_trajectory.call_count, 2)
-        for call in node.send_trajectory.call_args_list:
-            np.testing.assert_allclose(call.args[1], [0., .2])
+        node.observation.assert_called_once_with('cube', 0.)
+        p.native_turn.assert_not_called()
+        self.assertEqual(p.line.call_count, 3)
+        self.assertAlmostEqual(p.line.call_args_list[0].args[1][2], .027)
+        np.testing.assert_allclose(p.place.call_args.args[0], [.58, -.1, .02])
+        self.assertEqual([call.args[:2] for call in node.move.call_args_list],
+                         [('Approach cube', 'approach'), ('Lift cube', 'lift'), ('Move to reset position', 'carry')])
+        self.assertEqual([call.args[0] for call in node.method_calls if call[0] in ('move', 'grip')],
+                         ['Approach cube', 'Grasp', 'Lift cube', 'Move to reset position', 'Release'])
+        self.assertEqual(p.check_work_surface.call_count, 2)
+        self.assertEqual(node.move.call_args.kwargs['stop_when'], node.holding)
+
+    def test_reset_offsets_from_low_pose_and_requires_a_new_cube_detection(self):
+        node = Mock()
+        node.opening.return_value = 1.
+        node.joints.return_value = np.zeros(6)
+        node.fresh.return_value = None
+        node.move.return_value = 12.
+        node.observation.side_effect = WaitTimeout('Missing fresh cube')
+        planner = node.planner
+        planner.workspace = dict(center=[.4, -.1], yaw=0.,
+                                 table_plane=dict(origin_xy=[0., 0.], z_m=0., slope_xy=[0., 0.]))
+        tcp = at([.4, -.1, .035], np.diag([1., -1., -1.]))
+        mount = at([-.07, .01, -.216], np.eye(3))
+        planner.frames.return_value = {'gripper_tcp': tcp}, None
+        with patch('ci05_pick_place.reset.camera_model', return_value=(mount, None)):
+            with self.assertRaises(MissingSurveyDetection):
+                reset(node)
+        planner.line.assert_called_once()
+        np.testing.assert_allclose(planner.line.call_args.args[1], [.47, -.116, .144])
+        np.testing.assert_array_equal(planner.line.call_args.args[2], tcp[:3, :3])
+        node.move.assert_called_once()
+        node.observation.assert_called_once_with('cube', 12.)
+        node.grip.assert_not_called()
 
     def test_survey_does_not_open_loaded_jaws_on_restart(self):
         node = Mock()

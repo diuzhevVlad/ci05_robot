@@ -7,9 +7,7 @@ from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .planning import neutral_wrist_pose
-from .surface import as_surface
-from .table_camera import INFO, base_edge_retreat, transform_matrix
+from .table_camera import INFO, transform_matrix
 
 
 # Usable image bounds exclude the border and the region usually occupied by jaws.
@@ -80,36 +78,6 @@ def unoccluded(camera, corners, frames, geometry, intrinsics, *, held_cube=None)
 
 def square_patch(point, radius):
     return point + np.array([(x, y, 0.) for x in (-radius, radius) for y in (-radius, radius)])
-
-
-def native_view_motion(planner, q, xyz, orientation, table, opening, *, max_turn=.6):
-    # Keep MoveL at a fixed orientation. Firmware schedules rotation and
-    # translation independently when both are included in the same command.
-    start = planner.frames(q, opening)[0]['gripper_tcp']
-    line = planner.line(q, xyz, start[:3, :3], table, opening)
-    turns = planner.native_turn(line[0][-1], orientation, table, opening, max_span=max_turn)
-    return (line, *turns)
-
-
-def plan_retreat(planner, q, opening, tcp, z, center, half_size, axes):
-    normal, available = base_edge_retreat(tcp[:2, 3], center, half_size, axes)
-    last_error = 'No reachable neutral wrist pose'
-    for distance in dict.fromkeys(min(d, available) for d in (.08, .14, .04)):
-        xy = tcp[:2, 3] + distance * normal
-        xyz = np.r_[xy, as_surface(z).height(xy) + .13]
-
-        try:
-            pose = neutral_wrist_pose(planner, q, xyz, tcp[:3, 2])
-            if planner.native_only is True:
-                motions = native_view_motion(planner, q, xyz, pose[:3, :3], z, opening, max_turn=.8)
-            else:
-                motions = (planner.line(q, xyz, pose[:3, :3], z, opening),)
-            if abs(motions[-1][0][-1, -1]) > .003:
-                raise ValueError('Retreat endpoint missed joint6 zero')
-            return motions
-        except ValueError as error:
-            last_error = str(error)
-    raise ValueError(f'No reachable retreat toward the base-side table edge: {last_error}')
 
 
 def object_view(node, q, point, floor, opening, radius=.03):
