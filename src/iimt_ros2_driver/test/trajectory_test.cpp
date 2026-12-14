@@ -32,10 +32,23 @@ void test_unobserved_servo_excursion() {
   history.record(start + 16ms, home);
   history.observe(start + 7ms, away, .0005); // The read predates the command.
   history.observe(start + 150ms, home, .0005);
+  require(history.endpoint_near(home, .0005), "fixed endpoint should match feedback");
+  require(!history.endpoint_near(away, .0005), "displaced endpoint should fail the hold check");
   require(!history.all_near(home, .0005), "watchdog missed a queued reversal");
   history.observe(start + 200ms, away, .0005);
   history.observe(start + 208ms, home, .0005);
   require(history.all_near(home, .0005), "watchdog failed to confirm the completed reversal");
+
+  history.reset(start, home);
+  history.record(start + 8ms, away);
+  for (auto elapsed = 16ms; elapsed <= 1100ms; elapsed += 8ms) {
+    history.record(start + elapsed, home);
+    history.observe(start + elapsed, home, .0005);
+    if (elapsed < 1008ms)
+      require(!history.all_near(home, .0005), "fixed hold cleared recent unresolved motion too early");
+  }
+  require(history.endpoint_near(home, .0005) && history.all_near(home, .0005),
+          "verified fixed hold should settle after the command history drains");
 }
 void test_joint_mapping() {
   const std::vector<std::string> expected{"joint1", "joint2", "joint3",

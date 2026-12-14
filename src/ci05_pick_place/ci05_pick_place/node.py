@@ -103,6 +103,14 @@ class PickupPlanRejected(RuntimeError):
     exit_code = 5
 
 
+class StartPlanRejected(RuntimeError):
+    exit_code = 6
+
+
+class ServoApproachInterrupted(RuntimeError):
+    exit_code = 7
+
+
 def wait(read, timeout, error):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -322,7 +330,7 @@ class PickPlace(Node):
                 # The controller retimes this checked joint line itself. Short turns
                 # use the same path check as any other native joint goal.
                 if not is_movej_path(path, times, velocities, accelerations,
-                                     max_span=self.planner.movej_max_span, min_span=.001):
+                                     max_span=self.planner.native_movej_span(path[0], path[-1]), min_span=.001):
                     raise ValueError('Planned tool turn is not a checked native joint line')
                 client = self.movej
             else:
@@ -458,7 +466,8 @@ def run_node(task, assume_yes, name, planned=False, *, native_only=False):
         pass
     except KeyboardInterrupt:
         raise SystemExit(130)
-    except (MissingSurveyDetection, UnobservableCarry, PickupPlanRejected) as error:
+    except (MissingSurveyDetection, UnobservableCarry, PickupPlanRejected, StartPlanRejected,
+            ServoApproachInterrupted) as error:
         print(error, file=sys.stderr)
         raise SystemExit(error.exit_code) from None
     except (RuntimeError, ValueError) as error:

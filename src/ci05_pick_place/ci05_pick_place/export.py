@@ -105,9 +105,66 @@ def servo_poses(planner, setpoints, arm_samples, grid, max_age_ms):
     return poses, usable
 
 
+def correction_window(events):
+    start, end = events.get('dagger_expert_start'), events.get('dagger_expert_end')
+    policy_end = events.get('dagger_policy_end')
+    if None in (start, end, policy_end) or not policy_end < start < end:
+        raise ValueError('Recording has no completed expert correction')
+    pickup, retreat = 'dagger_pickup' in events, 'dagger_retreat' in events
+    if pickup == retreat:
+        raise ValueError('Recording must identify one correction phase')
+    required = ('target_visible',) if retreat else ('grasp', 'carry_start', 'target_visible', 'release', 'task_end')
+    ordered = [start, *(events.get(name) for name in required), end]
+    if None in ordered or ordered != sorted(ordered):
+        raise ValueError('Missing or out-of-order expert phase events')
+    return start, end, retreat
+
+
+def correction_windows(events):
+    if 'dagger_grasp_start' not in events:
+        start, end, carrying = correction_window(events)
+        return [('retreat', start, end, True, []) if carrying else ('pickup', start, end, False, [1, 0])]
+
+    windows = []
+    phases = [
+        ('grasp', 'dagger_policy_end', ('grasp', 'carry_start'), False, [1]),
+        ('place', 'dagger_policy_resume_end', ('target_visible', 'release', 'task_end'), True, [0]),
+    ]
+    for kind, predecessor, required, holding, commands in phases:
+        start, end = events.get(f'dagger_{kind}_start'), events.get(f'dagger_{kind}_end')
+        if end is None:
+            continue  # Keep earlier completed corrections from an interrupted rollout.
+        order = [events.get(predecessor), start, *(events.get(name) for name in required), end]
+        if None in order or not order[0] < start < end or order != sorted(order):
+            raise ValueError(f'Missing or out-of-order {kind} correction events')
+        if kind == 'place':
+            resume = events.get('dagger_policy_resume_start')
+            if not windows or resume is None or not windows[-1][2] < resume < order[0]:
+                raise ValueError('Missing policy handoff between grasp and placement corrections')
+        windows.append((kind, start, end, holding, commands))
+    if not windows:
+        raise ValueError('Recording has no completed expert correction')
+    return windows
+
+
+def servo_actions(planner, setpoints, arm_samples, grid, commands, holding, waits, events, max_age_ms):
+    poses, usable = servo_poses(planner, setpoints, arm_samples, grid, max_age_ms)
+    if len(waits) % 2:
+        raise ValueError('Incomplete target observation wait')
+    for (first, begin), (last, end) in zip(waits[::2], waits[1::2]):
+        if (first != 'target_wait_start' or last != 'target_wait_end'
+                or not events.get('carry_start', grid[0]) <= begin <= end <= events['target_visible']):
+            raise ValueError('Invalid target observation wait')
+        usable &= (grid[1:] <= begin) | (grid[:-1] >= end)
+    grip = np.full(len(grid) - 1, holding, dtype=bool)
+    for stamp, value in commands:
+        grip[grid[1:] >= stamp] = bool(value)
+    return cartesian_actions(np.asarray(poses), grip), usable
+
+
 def export(path, dest, hz=TRAINING_HZ, max_age_ms=MAX_FRAME_AGE_MS):
-    if dest.exists() or path.name.endswith('.partial'):
-        raise ValueError('Require a complete recording and a new output directory')
+    if dest.exists():
+        raise ValueError('Require a new output directory')
     if not (0 < hz <= 1000 and np.isfinite(max_age_ms) and max_age_ms > 0):
         raise ValueError('Invalid rate or maximum frame age')
     events, starts, trajectories, commands, frames = {}, {}, {}, [], []
@@ -116,7 +173,11 @@ def export(path, dest, hz=TRAINING_HZ, max_age_ms=MAX_FRAME_AGE_MS):
     goal = description = result = None
     turn_offset_ns = None
     topics = set(COMMANDS) | set(JOINT_STREAMS) | {RGB, '/iimt_ros2_driver/trajectory_timing'}
-    servo = any(msg.data == 'servol' for _, msg, _ in messages(path, ['/pick_place/event']))
+    markers = {msg.data for _, msg, _ in messages(path, ['/pick_place/event'])}
+    dagger = 'dagger' in markers
+    if path.name.endswith('.partial') and not dagger:
+        raise ValueError('Require a complete recording')
+    servo = dagger or 'servol' in markers
     setpoints = []
     if servo:
         topics.add('/iimt_ros2_driver/setpoint')
@@ -162,48 +223,73 @@ def export(path, dest, hz=TRAINING_HZ, max_age_ms=MAX_FRAME_AGE_MS):
             goal = None
         elif topic.endswith('/command'):
             commands.append((receipt, int(msg.data != 0)))
-    continuous = 'carry_start' in events
-    transfer_event = 'carry_start' if continuous else 'target_visible'
-    required = ('start', 'grasp', transfer_event, 'release', 'task_end', 'inspection')
-    if servo:
-        required = ('start', 'grasp', 'carry_start', 'target_visible', 'release', 'task_end', 'inspection')
-    if not (description and all(k in events for k in required) and result in ('success', 'failure', 'unknown')):
-        raise ValueError('Missing synchronized episode metadata (legacy or incomplete recording)')
-    if any(events[a] > events[b] for a, b in zip(required, required[1:])):
-        raise ValueError('Episode events out of order')
-    if not servo and (len(trajectories) != (2 if continuous else 3) or trajectories.keys() - starts.keys()):
-        raise ValueError('Missing goal or driver start for pickup, lift or placement')
-    if [v for _, v in commands] != [1, 0]:
-        raise ValueError('Missing or unexpected gripper commands')
+    if not description:
+        raise ValueError('Missing robot model in the recording')
     planner = Planner(description)
     step = round(1e9 / hz)
-    grid = np.arange(events['start'], events['task_end'] + 1, step, dtype=np.int64)
-    if len(grid) < 2:
-        raise ValueError('Empty episode')
     action_masks = {}
-    if servo:
-        poses, usable = servo_poses(planner, setpoints, joint_samples['/arm/joint_states'], grid, max_age_ms)
-        if len(target_waits) % 2:
-            raise ValueError('Incomplete target observation wait')
-        for (first, begin), (last, end) in zip(target_waits[::2], target_waits[1::2]):
-            if (first != 'target_wait_start' or last != 'target_wait_end'
-                    or not events['carry_start'] <= begin <= end <= events['target_visible']):
-                raise ValueError('Invalid target observation wait')
-            usable &= (grid[1:] <= begin) | (grid[:-1] >= end)
-        action_masks['action_valid'] = usable
+    if dagger:
+        windows = correction_windows(events)
+        result = 'correction'
+        grids, labels, masks = [], [], []
+        for kind, start, end, holding, expected in windows:
+            points = [(stamp, q) for stamp, q in setpoints if start <= stamp <= end]
+            jaws = [(stamp, value) for stamp, value in commands if start <= stamp <= end]
+            if [value for _, value in jaws] != expected:
+                raise ValueError(f'Missing or unexpected expert gripper commands for {kind}')
+            if not points:
+                raise ValueError(f'No dispatched expert setpoints for {kind}')
+            local_grid = np.arange(start, points[-1][0] + 1, step, dtype=np.int64)
+            if len(local_grid) < 2:
+                raise ValueError(f'No full action interval for {kind}')
+            waits = [(name, stamp) for name, stamp in target_waits if start <= stamp <= end]
+            action, usable = servo_actions(planner, points, joint_samples['/arm/joint_states'],
+                                           local_grid, jaws, holding, waits, events, max_age_ms)
+            grids.append(local_grid[:-1])
+            labels.append(action)
+            masks.append(usable)
+        decision_times = np.concatenate(grids)
+        actions = np.concatenate(labels)
+        action_masks['action_valid'] = np.concatenate(masks)
+        action_masks['segment_id'] = np.repeat(np.arange(len(grids)), [len(grid) for grid in grids])
     else:
-        poses, segments = planned_poses(planner, trajectories, starts, grid)
-    grip = (grid[1:] >= commands[0][0]) & (grid[1:] < commands[1][0])
-    actions = cartesian_actions(np.asarray(poses), grip).astype(np.float32)
-    _, receipts, captures, valid = causal_samples(frames, grid[:-1], max_age_ms, 'RGB')
+        continuous = 'carry_start' in events
+        transfer_event = 'carry_start' if continuous else 'target_visible'
+        required = ('start', 'grasp', transfer_event, 'release', 'task_end', 'inspection')
+        if servo:
+            required = ('start', 'grasp', 'carry_start', 'target_visible', 'release', 'task_end', 'inspection')
+        if not (all(k in events for k in required) and result in ('success', 'failure', 'unknown')):
+            raise ValueError('Missing synchronized episode metadata (legacy or incomplete recording)')
+        if any(events[a] > events[b] for a, b in zip(required, required[1:])):
+            raise ValueError('Episode events out of order')
+        if not servo and (len(trajectories) != (2 if continuous else 3) or trajectories.keys() - starts.keys()):
+            raise ValueError('Missing goal or driver start for pickup, lift or placement')
+        if [v for _, v in commands] != [1, 0]:
+            raise ValueError('Missing or unexpected gripper commands')
+        grid = np.arange(events['start'], events['task_end'] + 1, step, dtype=np.int64)
+        if len(grid) < 2:
+            raise ValueError('Empty episode')
+        decision_times = grid[:-1]
+        if servo:
+            actions, action_masks['action_valid'] = servo_actions(
+                planner, setpoints, joint_samples['/arm/joint_states'], grid, commands, False,
+                target_waits, events, max_age_ms)
+        else:
+            poses, segments = planned_poses(planner, trajectories, starts, grid)
+            grip = (grid[1:] >= commands[0][0]) & (grid[1:] < commands[1][0])
+            actions = cartesian_actions(np.asarray(poses), grip)
+    actions = actions.astype(np.float32)
+    _, receipts, captures, valid = causal_samples(frames, decision_times, max_age_ms, 'RGB')
     observations = {}
     for topic, samples in joint_samples.items():
         prefix, _ = JOINT_STREAMS[topic]
-        idx, received, measured, fresh = causal_samples(samples, grid[:-1], max_age_ms, topic)
+        idx, received, measured, fresh = causal_samples(samples, decision_times, max_age_ms, topic)
         observations[f'{prefix}_position'] = np.asarray([s[2] for s in samples], dtype=np.float32)[idx]
         observations[f'{prefix}_receipt_ns'] = received
         observations[f'{prefix}_stamp_ns'] = measured
         observations[f'{prefix}_valid'] = fresh
+    if dagger and not (valid & action_masks['action_valid'] & observations['joint_valid']).any():
+        raise ValueError('No synchronized expert correction rows')
     dest.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=dest.parent) as tmp:
         root = Path(tmp) / 'episode'
@@ -220,13 +306,17 @@ def export(path, dest, hz=TRAINING_HZ, max_age_ms=MAX_FRAME_AGE_MS):
                     break
         if selected:
             raise ValueError('Missing selected RGB frames')
-        np.savez(root / 'steps.npz', time_ns=grid[:-1], receipt_ns=receipts, capture_ns=captures,
+        np.savez(root / 'steps.npz', time_ns=decision_times, receipt_ns=receipts, capture_ns=captures,
                  valid=valid, action=actions, **action_masks, **observations)
         metadata = dict(task='Place the cube on the target', result=result, fps=hz, max_age_ms=max_age_ms,
                         events_ns=events, rows=len(actions), stale_rows=int((~valid).sum()))
         if servo:
             metadata['expert'] = 'servol'
-        elif turn_offset_ns is not None:
+        if dagger:
+            phases = [window[0] for window in windows]
+            metadata['intervention'] = phases[0] if len(phases) == 1 else 'grasp_and_place'
+            metadata['correction_phases'] = phases
+        elif not servo and turn_offset_ns is not None:
             start, duration, _ = segments[1]
             row = int(np.searchsorted(grid, start + turn_offset_ns, side='right') - 1)
             if not continuous or not 0 <= turn_offset_ns <= round(duration * 1e9) or not 0 <= row < len(actions):

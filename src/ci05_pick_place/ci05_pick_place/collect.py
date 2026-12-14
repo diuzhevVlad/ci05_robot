@@ -5,7 +5,26 @@ import re
 import subprocess
 
 from ament_index_python.packages import get_package_prefix
-from .node import MissingSurveyDetection, PickupPlanRejected, UnobservableCarry
+from .node import MissingSurveyDetection, PickupPlanRejected, ServoApproachInterrupted, StartPlanRejected, UnobservableCarry
+
+
+START_VIEW_TRIALS = 5
+
+
+def run_from_start(run, attempt, *, retry_after_approach=False):
+    retry_codes = {MissingSurveyDetection.exit_code}
+    if retry_after_approach:
+        retry_codes.add(ServoApproachInterrupted.exit_code)
+    for trial in range(1, START_VIEW_TRIALS + 1):
+        print(f'Starting view {trial}/{START_VIEW_TRIALS}', flush=True)
+        result = run('random_start', '-y')
+        if result.returncode == StartPlanRejected.exit_code:
+            continue
+        result.check_returncode()
+        result = attempt()
+        if result.returncode not in retry_codes:
+            return result
+    return result
 
 
 def collect(directory, run, *, servol=False):
@@ -19,21 +38,22 @@ def collect(directory, run, *, servol=False):
         print(output, flush=True)
         reset = run('reset_cube', *reset_args)
         if reset.returncode == MissingSurveyDetection.exit_code:
-            run('random_start', '-y').check_returncode()
-            reset = run('reset_cube', *reset_args)
+            if servol:
+                reset = run_from_start(run, lambda: run('reset_cube', *reset_args))
+            else:
+                run('random_start', '-y').check_returncode()
+                reset = run('reset_cube', *reset_args)
         reset.check_returncode()
         if servol:
-            run('random_start', '-y').check_returncode()
-            result = run('servol_expert', '-y', '--record', str(output))
-            if result.returncode == MissingSurveyDetection.exit_code:
-                print('Required cube or target detection missing. Trying random_start once more.', flush=True)
+            def record():
+                nonlocal episode, output
                 if output.with_suffix('.partial').exists():
                     episode += 1
                     output = directory / f'episode_{episode:03d}'
                     print(output, flush=True)
-                run('random_start', '-y').check_returncode()
-                result = run('servol_expert', '-y', '--record', str(output))
-            result.check_returncode()
+                return run('servol_expert', '-y', '--record', str(output))
+
+            run_from_start(run, record, retry_after_approach=True).check_returncode()
             episode += 1
             continue
         retried_pickup = False

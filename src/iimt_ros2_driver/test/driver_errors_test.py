@@ -2,6 +2,7 @@
 """Exercise real ROS action/error paths against test-only, network-free SDK symbols."""
 
 import os
+from pathlib import Path
 import re
 import signal
 import subprocess
@@ -51,12 +52,13 @@ class DriverErrorsTest(unittest.TestCase):
 
     def run_case(
         self, name, fixture, *, path_tolerance=None, target=0.1, start=0.0,
-        cancel=False, smooth=False, native=False, linear=False, handoff=False
+        cancel=False, smooth=False, native=False, linear=False, handoff=False, wrist_target=0.0
     ):
         namespace = f"/driver_error_test_{os.getpid()}_{name}"
         environment = os.environ.copy()
         for key in ("STOP_FAIL", "CLEAR_FAIL", "SERVO_FAIL", "FOLLOW_COMMAND", "OSCILLATE",
-                    "DELAY_SERVO", "MOVEJ_FAIL", "MOVEL_BRANCH"):
+                    "DELAY_SERVO", "MOVEJ_FAIL", "MOVEL_BRANCH", "NATIVE_SETTLING", "NATIVE_UNSETTLED",
+                    "HANDOFF_STOP", "HANDOFF_INITIAL_STOP", "HANDOFF_STUCK"):
             environment[f"IIMT_TEST_{key}"] = str(int(key in fixture))
         environment["IIMT_TEST_NATIVE_STANDBY"] = str(int((native or linear) and not handoff))
         command = [EXECUTABLE, "--ros-args", "-r", f"__ns:={namespace}"]
@@ -92,7 +94,9 @@ class DriverErrorsTest(unittest.TestCase):
             node, FollowJointTrajectory, "iimt_group_controller/" + endpoint
         )
         result = None
-        with tempfile.TemporaryFile(mode="w+") as log:
+        with tempfile.TemporaryFile(mode="w+") as log, tempfile.TemporaryDirectory() as fixture_dir:
+            trigger = Path(fixture_dir) / "start-settling-test"
+            environment["IIMT_TEST_SETTLING_TRIGGER"] = str(trigger)
             process = subprocess.Popen(
                 command, env=environment, stdout=log, stderr=subprocess.STDOUT
             )
@@ -104,11 +108,17 @@ class DriverErrorsTest(unittest.TestCase):
                 while not samples and time.monotonic() < deadline:
                     rclpy.spin_once(node, timeout_sec=0.05)
                 self.assertTrue(samples, "Driver did not publish fake SDK state")
+                if fixture & {"NATIVE_SETTLING", "NATIVE_UNSETTLED"}:
+                    trigger.touch()
+                    deadline = time.monotonic() + .5
+                    while abs(samples[-1].velocity[0]) <= .005 and time.monotonic() < deadline:
+                        rclpy.spin_once(node, timeout_sec=.01)
+                    self.assertTrue(abs(samples[-1].velocity[0]) > .005, "Expected unsettled state at goal send")
                 goal = FollowJointTrajectory.Goal()
                 goal.trajectory.joint_names = NAMES
                 for t, q in ((0, start), (0.8, target)):
                     point = JointTrajectoryPoint()
-                    point.positions = [q, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    point.positions = [q, 0.0, 0.0, 0.0, 0.0, wrist_target if t else 0.0]
                     point.time_from_start.sec = int(t)
                     point.time_from_start.nanosec = round((t - int(t)) * 1e9)
                     goal.trajectory.points.append(point)
@@ -175,6 +185,17 @@ class DriverErrorsTest(unittest.TestCase):
         self.assertIn("Native MoveJ exceeds the configured joint span", log)
         self.assertNotIn("fixture: movej", log)
 
+    def test_native_movej_allows_one_wrist_roll_without_relaxing_mixed_moves(self):
+        response, log = self.run_case("wrist_only", {"FOLLOW_COMMAND"}, native=True, target=0., wrist_target=.785)
+        self.assertEqual(response.status, 4, log)
+        self.assertEqual(log.count("fixture: movej v="), 1, log)
+        for name, target, wrist in (("mixed_wrist", .05, .785), ("wrist_span", 0., .81)):
+            with self.subTest(name=name):
+                response, log = self.run_case(name, set(), native=True, target=target, wrist_target=wrist)
+                self.assertIsNone(response)
+                self.assertIn("Native MoveJ exceeds the configured joint span", log)
+                self.assertNotIn("fixture: movej", log)
+
     def test_native_movel_uses_controller_ik_before_dispatch(self):
         response, log = self.run_case("native_linear", {"FOLLOW_COMMAND"}, linear=True)
         self.assertEqual(response.status, 4, log)
@@ -187,12 +208,48 @@ class DriverErrorsTest(unittest.TestCase):
         self.assertNotIn("fixture: movel", log)
         self.assertNotIn("fixture: stop", log)
 
+    def test_native_waits_for_quiet_feedback_without_dispatching_early(self):
+        response, log = self.run_case("native_settling", {"FOLLOW_COMMAND", "NATIVE_SETTLING"}, linear=True)
+        self.assertEqual(response.status, 4, log)
+        self.assertEqual(log.count("fixture: movel"), 1, log)
+        self.assertLess(log.index("fixture: feedback settled"), log.index("fixture: movel"))
+
+    def test_native_rejects_sustained_motion_and_shifted_start(self):
+        response, log = self.run_case("native_unsettled", {"NATIVE_UNSETTLED"}, linear=True)
+        self.assertEqual(response.status, 6, log)
+        self.assertIn("Native motion start did not settle", response.result.error_string)
+        self.assertIn("velocity_rad_s=", response.result.error_string)
+        self.assertNotIn("fixture: movel", log)
+        response, log = self.run_case("native_shifted_start", set(), native=True, start=.02)
+        self.assertEqual(response.status, 6, log)
+        self.assertIn("Native motion start position changed", response.result.error_string)
+        self.assertNotIn("fixture: movej", log)
+
     def test_native_movel_hands_off_idle_autorun_before_dispatch(self):
         response, log = self.run_case("native_linear_handoff", {"FOLLOW_COMMAND"},
                                       linear=True, handoff=True)
         self.assertEqual(response.status, 4, log)
         self.assertLess(log.index("fixture: stop"), log.index("fixture: clear"))
         self.assertLess(log.index("fixture: clear"), log.index("fixture: movel"))
+
+    def test_native_movel_waits_through_stop_until_standby(self):
+        for flag, handoff_commands in (("HANDOFF_STOP", 1), ("HANDOFF_INITIAL_STOP", 0)):
+            with self.subTest(flag=flag):
+                response, log = self.run_case(flag.lower(), {"FOLLOW_COMMAND", flag}, linear=True, handoff=True)
+                self.assertEqual(response.status, 4, log)
+                self.assertEqual(log.count("fixture: stop"), handoff_commands, log)
+                self.assertEqual(log.count("fixture: clear"), handoff_commands, log)
+                self.assertLess(log.index("fixture: robot status 17"), log.index("fixture: robot status 4"))
+                self.assertLess(log.index("fixture: robot status 4"), log.index("fixture: movel"))
+
+    def test_native_movel_times_out_if_controller_stays_stopped(self):
+        response, log = self.run_case("handoff_stuck", {"HANDOFF_STUCK"}, linear=True, handoff=True)
+        self.assertEqual(response.status, 6, log)
+        self.assertIn("Controller did not reach standby within 3 s after handoff, status=17",
+                      response.result.error_string)
+        self.assertEqual(log.count("fixture: stop"), 1, log)
+        self.assertEqual(log.count("fixture: clear"), 1, log)
+        self.assertNotIn("fixture: movel", log)
 
     def assert_snapshot(self, message):
         for field in (

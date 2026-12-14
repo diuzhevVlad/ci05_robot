@@ -205,6 +205,18 @@ def main(with_octo=False):
                 if i > 0:
                     prev, prev_rot = components(approved[-2].pose)
                     np.testing.assert_allclose(point, prev + prev_rot.apply(local), atol=1e-7)
+            last_target = approved[-1].pose
+            before_holds = len(approved)
+            for _ in range(3):
+                spin(.02)
+                hold = PoseStamped()
+                hold.header.frame_id = 'gripper_tcp_hold'
+                hold.header.stamp = node.get_clock().now().to_msg()
+                hold.pose.orientation.w = 1.
+                pub.publish(hold)
+                spin(.09)
+            assert len(approved) == before_holds + 3, 'Holds were not forwarded through the safety node'
+            assert all(frame.pose == last_target for frame in approved[before_holds:]), 'A hold moved the target'
             spin(.3)
             node.destroy_publisher(pub)
             check_keyboard(node, measured, approved, sets)

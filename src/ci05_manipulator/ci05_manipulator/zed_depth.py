@@ -64,18 +64,22 @@ class ImageTopics:
 
     def publish(self, stamp, left, meters):
         self.info.header.stamp = stamp
+        image = self.bridge.cv2_to_imgmsg(left, encoding='bgr8')
+        image.header = self.info.header
+        self.left.publish(image)
+        self.camera_info.publish(self.info)
+        if meters is None:
+            return
         valid = np.isfinite(meters) & (meters > 0)
         meters[~valid] = np.nan
         intensity = np.zeros(meters.shape, np.uint8)
         intensity[valid] = np.uint8(np.clip((5. - meters[valid]) / (5. - .45), 0, 1) * 255)
         heat = cv2.applyColorMap(intensity, cv2.COLORMAP_TURBO)
         heat[~valid] = 0
-        for pub, data, encoding in [(self.left, left, 'bgr8'), (self.depth, meters, '32FC1'),
-                                    (self.color, heat, 'bgr8')]:
+        for pub, data, encoding in [(self.depth, meters, '32FC1'), (self.color, heat, 'bgr8')]:
             msg = self.bridge.cv2_to_imgmsg(data, encoding=encoding)
             msg.header = self.info.header
             pub.publish(msg)
-        self.camera_info.publish(self.info)
         if self.points.get_subscription_count():
             self.publish_points(left, meters)
 
@@ -121,23 +125,30 @@ def reduce_magenta(bgr):
     return np.rint(result).astype(np.uint8)
 
 
-def apply_sdk_image_settings(camera, sl):
-    for name, value in SDK_IMAGE_SETTINGS.items():
+def apply_sdk_image_settings(camera, sl, settings):
+    for name, value in settings.items():
         status = camera.set_camera_settings(sl.VIDEO_SETTINGS[name], value)
         if status != sl.ERROR_CODE.SUCCESS:
             raise RuntimeError(f'Could not set ZED {name}={value}: {status}')
-    for name, expected in SDK_IMAGE_SETTINGS.items():
+    for name, expected in settings.items():
         status, actual = camera.get_camera_settings(sl.VIDEO_SETTINGS[name])
         if status != sl.ERROR_CODE.SUCCESS or actual != expected:
             raise RuntimeError(f'ZED {name} readback {actual}, expected {expected}: {status}')
 
 
-def stream_sdk(node):
+def stream_sdk(node, enable_depth=True, camera_fps=15):
     import pyzed.sl as sl
+    from rcl_interfaces.msg import IntegerRange, ParameterDescriptor
     from rclpy.time import Time
 
-    params = sl.InitParameters(camera_resolution=sl.RESOLUTION.HD720, camera_fps=15,
-                               depth_mode=sl.DEPTH_MODE.NEURAL, coordinate_units=sl.UNIT.METER,
+    manual = ParameterDescriptor(read_only=True, integer_range=[IntegerRange(from_value=0, to_value=100, step=1)])
+    settings = dict(SDK_IMAGE_SETTINGS)
+    for key in ('EXPOSURE', 'GAIN'):
+        settings[key] = node.declare_parameter(key.lower(), settings[key], descriptor=manual).value
+
+    depth_mode = sl.DEPTH_MODE.NEURAL if enable_depth else sl.DEPTH_MODE.NONE
+    params = sl.InitParameters(camera_resolution=sl.RESOLUTION.HD720, camera_fps=camera_fps,
+                               depth_mode=depth_mode, coordinate_units=sl.UNIT.METER,
                                depth_stabilization=0, camera_disable_self_calib=True, enable_image_enhancement=False,
                                depth_precision=sl.DEPTH_PRECISION.FP16, depth_compute_device=sl.DEPTH_COMPUTE_DEVICE.GPU,
                                optional_settings_path=get_package_share_directory('ci05_manipulator') + '/config')
@@ -146,13 +157,15 @@ def stream_sdk(node):
     try:
         status = camera.open(params)
         if status != sl.ERROR_CODE.SUCCESS:
-            raise RuntimeError(f'Could not open ZED 2i with NEURAL depth: {status}')
-        apply_sdk_image_settings(camera, sl)
+            raise RuntimeError(f'Could not open ZED 2i at {camera_fps} fps with {depth_mode.name} depth: {status}')
+        apply_sdk_image_settings(camera, sl, settings)
         actual = camera.get_init_parameters()
         size = sl.Resolution(*SIZE)
         info = camera.get_camera_information(size)
-        if info.serial_number != 33890767 or actual.depth_mode != sl.DEPTH_MODE.NEURAL:
+        if info.serial_number != 33890767 or actual.depth_mode != depth_mode:
             raise RuntimeError(f'Unexpected ZED camera or depth mode: {info.serial_number}, {actual.depth_mode}')
+        if actual.camera_fps != camera_fps:
+            raise RuntimeError(f'ZED negotiated {actual.camera_fps} fps, expected {camera_fps}')
         intr = info.camera_configuration.calibration_parameters.left_cam
         projection = np.array([[intr.fx, 0., intr.cx, 0.], [0., intr.fy, intr.cy, 0.], [0., 0., 1., 0.]])
         topics = ImageTopics(node, projection)
@@ -161,9 +174,10 @@ def stream_sdk(node):
                                        texture_confidence_threshold=100, remove_saturated_areas=False)
         node.get_logger().info(f'ZED SDK {sl.Camera.get_sdk_version()}, serial {info.serial_number}, '
                                f'{actual.depth_mode.name} {actual.depth_precision.name} depth at {size.width}x{size.height}; '
-                               f'fixed settings {SDK_IMAGE_SETTINGS}')
+                               f'fixed settings {settings}')
         restore_settings = False
         while rclpy.ok():
+            runtime.enable_depth = enable_depth and node.get_parameter('depth_active').value
             status = camera.grab(runtime)
             if status.value > sl.ERROR_CODE.SUCCESS.value:
                 raise RuntimeError(f'ZED grab failed: {status}')
@@ -172,16 +186,21 @@ def stream_sdk(node):
                 node.get_logger().warning(f'Skipping ZED frame: {status}', throttle_duration_sec=2.)
                 continue
             if restore_settings:
-                apply_sdk_image_settings(camera, sl)
+                apply_sdk_image_settings(camera, sl, settings)
                 restore_settings = False
                 continue
             image_status = camera.retrieve_image(image, sl.VIEW.LEFT_BGRA, sl.MEM.CPU, size)
-            depth_status = camera.retrieve_measure(depth, sl.MEASURE.DEPTH, sl.MEM.CPU, size)
-            if image_status != sl.ERROR_CODE.SUCCESS or depth_status != sl.ERROR_CODE.SUCCESS:
-                raise RuntimeError(f'ZED retrieval failed: {image_status}, {depth_status}')
+            if image_status != sl.ERROR_CODE.SUCCESS:
+                raise RuntimeError(f'ZED image retrieval failed: {image_status}')
+            meters = None
+            if runtime.enable_depth:
+                depth_status = camera.retrieve_measure(depth, sl.MEASURE.DEPTH, sl.MEM.CPU, size)
+                if depth_status != sl.ERROR_CODE.SUCCESS:
+                    raise RuntimeError(f'ZED depth retrieval failed: {depth_status}')
+                meters = depth.get_data().copy()
             stamp = Time(nanoseconds=camera.get_timestamp(sl.TIME_REFERENCE.IMAGE).get_nanoseconds()).to_msg()
             left = cv2.cvtColor(image.get_data(), cv2.COLOR_BGRA2BGR)
-            topics.publish(stamp, reduce_magenta(left), depth.get_data().copy())
+            topics.publish(stamp, reduce_magenta(left), meters)
             rclpy.spin_once(node, timeout_sec=0.)
     finally:
         camera.close()
@@ -210,10 +229,12 @@ def stream_sgbm(node):
             stamp = node.get_clock().now().to_msg()
             views = [cv2.remap(cv2.resize(im, SIZE, interpolation=cv2.INTER_AREA), *remap, cv2.INTER_LINEAR)
                      for im, remap in zip(np.hsplit(pair,2), maps)]
-            gray = [cv2.cvtColor(v, cv2.COLOR_BGR2GRAY) for v in views]
-            disparity = matcher.compute(*gray).astype(np.float32)/16.
-            meters = np.full(disparity.shape, np.nan, np.float32)
-            np.divide(fb, disparity, out=meters, where=disparity>0)
+            meters = None
+            if node.get_parameter('depth_active').value:
+                gray = [cv2.cvtColor(v, cv2.COLOR_BGR2GRAY) for v in views]
+                disparity = matcher.compute(*gray).astype(np.float32)/16.
+                meters = np.full(disparity.shape, np.nan, np.float32)
+                np.divide(fb, disparity, out=meters, where=disparity>0)
             topics.publish(stamp, views[0], meters)
             rclpy.spin_once(node, timeout_sec=0.)
     finally:
@@ -226,9 +247,15 @@ def main():
         node = Node('zed_stereo_depth')
         try:
             backend = node.declare_parameter('depth_backend', 'sdk').value
+            enable_depth = node.declare_parameter('enable_depth', True).value
+            camera_fps = node.declare_parameter('camera_fps', 15).value
+            if enable_depth:
+                node.declare_parameter('depth_active', True)
             if backend == 'sdk':
-                stream_sdk(node)
+                stream_sdk(node, enable_depth, camera_fps)
             elif backend == 'sgbm':
+                if not enable_depth:
+                    raise ValueError('RGB-only capture requires the ZED SDK backend')
                 stream_sgbm(node)
             else:
                 raise ValueError(f'Unknown depth_backend: {backend}')

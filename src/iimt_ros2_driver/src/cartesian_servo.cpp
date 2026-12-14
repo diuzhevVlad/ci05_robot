@@ -28,7 +28,8 @@ KDL::JntArray joints(const Joints &q) {
 }
 
 CartesianServo::CartesianServo(const std::string &urdf, const std::vector<std::string> &names,
-                               const std::vector<double> &workspace, double velocity_smoothing_s)
+                               const std::vector<double> &workspace, double velocity_smoothing_s,
+                               const std::vector<double> &tool_envelope)
     : chain_(tcp_chain(urdf, names)), fk_(chain_), jac_solver_(chain_), table_(workspace),
       velocity_smoothing_s_(velocity_smoothing_s) {
   if (table_.size() != 8 || !std::all_of(table_.begin(), table_.end(), [](double v){return std::isfinite(v);})
@@ -38,6 +39,15 @@ CartesianServo::CartesianServo(const std::string &urdf, const std::vector<std::s
     throw std::invalid_argument("servol.velocity_smoothing_s must be finite and nonnegative");
   for (const auto &seg : chain_.segments)
     reach_ += seg.pose(0).p.Norm();
+  if (tool_envelope.size() % 3 ||
+      !std::all_of(tool_envelope.begin(), tool_envelope.end(), [](double v){return std::isfinite(v);}))
+    throw std::invalid_argument("Invalid ServoL gripper envelope");
+  double radius = 0.;
+  for (size_t i = 0; i < tool_envelope.size(); i += 3) {
+    tool_.emplace_back(tool_envelope[i], tool_envelope[i+1], tool_envelope[i+2]);
+    radius = std::max(radius, tool_.back().Norm());
+  }
+  reach_ += radius;
 }
 
 void CartesianServo::reset_velocity_filter() {
@@ -45,25 +55,34 @@ void CartesianServo::reset_velocity_filter() {
   velocity_filtered_.fill(0.);
 }
 
-double CartesianServo::clearance(const KDL::Vector &p) const {
+double CartesianServo::clearance(const KDL::Frame &frame) const {
+  const auto &p = frame.p;
   const double x = p.x() - table_[0], y = p.y() - table_[1];
   const double c = std::cos(table_[4]), s = std::sin(table_[4]);
   const double surface_z = table_[5] + table_[6]*x + table_[7]*y;
   const double normal_length = std::hypot(1., std::hypot(table_[6], table_[7]));
+  const KDL::Vector normal = KDL::Vector(-table_[6], -table_[7], 1.) / normal_length;
+  const KDL::Vector tool_normal = frame.M.Inverse() * normal;
+  double tool_offset = 0.;
+  for (const auto &point : tool_)
+    tool_offset = std::min(tool_offset, KDL::dot(point, tool_normal));
   return std::min({table_[2] - std::abs(c*x + s*y), table_[3] - std::abs(-s*x + c*y),
-                   (p.z() - surface_z) / normal_length});
+                   (p.z() - surface_z) / normal_length + tool_offset});
 }
 
 KDL::Frame CartesianServo::target(const geometry_msgs::msg::Pose &pose) const {
   const auto &p = pose.position;
   const auto &q = pose.orientation;
   KDL::Vector point(p.x, p.y, p.z);
-  if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || clearance(point) < 0.)
-    throw std::invalid_argument("ServoL target outside table bounds");
+  if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+    throw std::invalid_argument("Invalid ServoL target position");
   const double norm = std::hypot(std::hypot(q.x, q.y), std::hypot(q.z, q.w));
   if (!std::isfinite(norm) || std::abs(norm - 1.) > 1e-4)
     throw std::invalid_argument("Invalid ServoL quaternion");
-  return {KDL::Rotation::Quaternion(q.x/norm, q.y/norm, q.z/norm, q.w/norm), point};
+  const KDL::Frame result{KDL::Rotation::Quaternion(q.x/norm, q.y/norm, q.z/norm, q.w/norm), point};
+  if (clearance(result) < 0.)
+    throw std::invalid_argument("ServoL target TCP or gripper outside table clearance");
+  return result;
 }
 
 KDL::Frame CartesianServo::pose(const Joints &q) {
@@ -73,23 +92,40 @@ KDL::Frame CartesianServo::pose(const Joints &q) {
   return result;
 }
 
-void CartesianServo::check_segment(const Joints &from, const Joints &to) {
-  // Bound displacement from the segment midpoint along a linear joint step.
+bool CartesianServo::segment_clear(const Joints &from, const Joints &to, double start_clearance) {
+  // Along a linear joint step, a point's acceleration with respect to the
+  // segment fraction is bounded by reach * total_joint_travel^2. The maximum
+  // deviation from its endpoint chord is one eighth of that bound.
   double travel = 0.;
-  Joints middle{};
   for (size_t j = 0; j < 6; ++j) {
     travel += std::abs(to[j] - from[j]);
-    middle[j] = (from[j] + to[j]) * .5;
   }
-  if (clearance(pose(middle).p) < reach_ * travel * .5)
-    throw std::runtime_error("ServoL joint segment reaches the calibrated table boundary");
+  return std::min(start_clearance, clearance(pose(to))) >= reach_ * travel * travel / 8.;
 }
 
-trajectory::Point CartesianServo::step(const Joints &ref, const Joints &measured, const Joints &velocity,
+std::optional<trajectory::Point> CartesianServo::brake(const Joints &ref, const Joints &measured,
+                                      const Joints &velocity, const Joints &amax, double dt, double max_lead) {
+  if (clearance(pose(measured)) < 0.)
+    throw std::runtime_error("Measured TCP or gripper outside calibrated table clearance");
+  trajectory::Point next{};
+  for (size_t j = 0; j < 6; ++j) {
+    const double change = amax[j] * dt;
+    next.acceleration[j] = std::clamp(-velocity[j] / dt, -amax[j], amax[j]);
+    next.velocity[j] = std::copysign(std::max(0., std::abs(velocity[j]) - change), velocity[j]);
+    next.position[j] = ref[j] + next.velocity[j] * dt;
+    if (std::abs(next.position[j] - measured[j]) > max_lead)
+      return std::nullopt;
+  }
+  if (!segment_clear(ref, next.position, clearance(pose(ref))))
+    return std::nullopt;
+  return next;
+}
+
+std::optional<trajectory::Point> CartesianServo::step(const Joints &ref, const Joints &measured, const Joints &velocity,
                                        const KDL::Frame &start, const KDL::Frame &goal, double elapsed,
                                        const Joints &vmax, const Joints &amax, double dt, double max_lead) {
-  if (clearance(pose(measured).p) < 0.)
-    throw std::runtime_error("Measured TCP outside the calibrated table");
+  if (clearance(pose(measured)) < 0.)
+    throw std::runtime_error("Measured TCP or gripper outside calibrated table clearance");
   KDL::Jacobian jac(6);
   if (jac_solver_.JntToJac(joints(ref), jac) < 0)
     throw std::runtime_error("ServoL Jacobian failed");
@@ -103,7 +139,8 @@ trajectory::Point CartesianServo::step(const Joints &ref, const Joints &measured
   constexpr double horizon = .1;
   const auto feed = KDL::diff(start, goal, horizon);
   const auto waypoint = KDL::addDelta(start, feed, std::clamp(elapsed, 0., horizon));
-  auto twist = KDL::diff(pose(ref), waypoint, horizon);
+  const auto reference_pose = pose(ref);
+  auto twist = KDL::diff(reference_pose, waypoint, horizon);
   if (elapsed < horizon)
     twist = twist + feed;
   const double speed_scale = 1. / std::max({1., twist.vel.Norm() / .72, twist.rot.Norm() / 1.});
@@ -141,7 +178,46 @@ trajectory::Point CartesianServo::step(const Joints &ref, const Joints &measured
     next.velocity[j] = velocity[j] + next.acceleration[j]*dt;
     next.position[j] = ref[j] + next.velocity[j]*dt;
   }
-  check_segment(ref, next.position);
-  return next;
+  const double start_clearance = clearance(reference_pose);
+  if (segment_clear(ref, next.position, start_clearance))
+    return next;
+
+  // Shorten the requested step while retaining the same swept clearance check.
+  // A scalar below this floor would exceed at least one joint acceleration limit.
+  double lower = 0.;
+  for (size_t j = 0; j < 6; ++j) {
+    if (next.velocity[j] == 0.)
+      continue;
+    const double directed_speed = std::copysign(1., next.velocity[j]) * velocity[j];
+    lower = std::max(lower, (directed_speed - amax[j] * dt) / std::abs(next.velocity[j]));
+  }
+  auto clipped = [&](double scale) {
+    trajectory::Point point{};
+    for (size_t j = 0; j < 6; ++j) {
+      point.velocity[j] = next.velocity[j] * scale;
+      point.position[j] = ref[j] + point.velocity[j] * dt;
+      point.acceleration[j] = (point.velocity[j] - velocity[j]) / dt;
+    }
+    return point;
+  };
+  double upper = 1.;
+  auto safe = clipped(lower);
+  if (lower >= upper || !segment_clear(ref, safe.position, start_clearance))
+    return std::nullopt;
+  for (int i = 0; i < 10; ++i) {
+    const double middle = (lower + upper) * .5;
+    const auto candidate = clipped(middle);
+    if (segment_clear(ref, candidate.position, start_clearance)) {
+      safe = candidate;
+      lower = middle;
+    } else {
+      upper = middle;
+    }
+  }
+  for (size_t j = 0; j < 6; ++j) {
+    if (std::abs(safe.acceleration[j]) > amax[j])
+      return std::nullopt;
+  }
+  return safe;
 }
 }

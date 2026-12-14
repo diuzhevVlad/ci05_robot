@@ -63,7 +63,7 @@ private:
   void execute(Time now, bool new_state);
   void execute_native(Time now, bool new_state);
   bool native_busy() const;
-  void prepare_native_mode();
+  bool prepare_native_mode(Time current);
   bool evaluate_state(bool new_state);
   Point reference_at(double elapsed) const;
   double end_time() const;
@@ -125,14 +125,15 @@ private:
   bool smooth_cancel_{false}, native_session_{false};
   Execution mode_{Execution::Stream};
   double movej_speed_{}, movej_acceleration_{}, movej_jerk_{};
-  double movej_max_span_{};
+  double movej_max_span_{}, movej_max_wrist_span_{};
   double movel_speed_{}, movel_acceleration_{};
   std::future<BOOL> native_call_;
   std::future<NativeLinearPlan> movel_preflight_;
   std::vector<Joints> native_path_;
   double brake_start_{-1};
   static constexpr double brake_duration_ = .30;
-  Time final_servo_returned_{}, settled_since_{};
+  Time final_servo_returned_{}, settled_since_{}, native_start_wait_{};
+  Time native_handoff_started_{}, native_status_poll_after_{};
   unsigned settled_samples_{0};
   Time failed_stop_time_{}, next_stop_sample_{};
   Time state_time_{}, send_time_{}, start_time_{}, last_tick_{}, timer_epoch_{}, diagnostic_time_{},
@@ -154,7 +155,7 @@ private:
   Joints servo_velocity_{};
   ServoCommandHistory servo_history_;
   double servo_max_joint_lead_{.08};
-  Time servo_received_{}, servo_reference_start_{}, servo_quiet_since_{};
+  Time servo_received_{}, servo_reference_start_{}, servo_quiet_since_{}, servo_braking_since_{};
   int64_t servo_stamp_ns_{0};
   uint64_t read_timeouts_{0};
   uint64_t sends_{0}, reads_{0}, missed_slots_{0}, last_timer_slot_{0};

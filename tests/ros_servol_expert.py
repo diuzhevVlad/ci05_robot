@@ -27,12 +27,13 @@ from ci05_manipulator.model import installed_model
 from ci05_pick_place.episode import grasp_orientation
 from ci05_pick_place.export import export
 from ci05_pick_place.recording import RGB
-from ci05_pick_place.node import CUBE_GRASP_TARGET, joint_trajectory
+from ci05_pick_place.node import CUBE_GRASP_TARGET, ServoApproachInterrupted, joint_trajectory
 from ci05_pick_place.planning import Planner
 from ci05_pick_place.servol_safety import components
 
 
-def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_start, no_close_pose, record=False):
+def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_start, no_close_pose, record=False,
+         drop_step=False):
     model = Planner(ET.tostring(installed_model(None)[0]))
     seed = [-.3, -1.3, 1.3, -1.2, -1.4, .2]
     home_pose = model.frames(seed)[0]['gripper_tcp']
@@ -56,6 +57,19 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
 
         rclpy.init()
         node = rclpy.create_node('expert_test_scene')
+        remaps = []
+        if drop_step:
+            robot_steps = node.create_publisher(PoseStamped, '/vla/tcp_delta', 1)
+            step_count = 0
+
+            def forward(msg):
+                nonlocal step_count
+                step_count += 1
+                if step_count != 4:
+                    robot_steps.publish(msg)
+
+            node.create_subscription(PoseStamped, '/test/expert_delta', forward, 1)
+            remaps = ['-r', '/vla/tcp_delta:=/test/expert_delta']
         cube_pub = node.create_publisher(PoseStamped, '/ci05_vision/cube', 1)
         hint_pub = node.create_publisher(PointStamped, '/ci05_vision/approach_center', 1)
         target_pub = node.create_publisher(PoseStamped, '/ci05_vision/target', 1)
@@ -159,7 +173,7 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
         node.create_timer(.04, sensors)
         try:
             start('ros2','launch','ci05_moveit_config','bringup.launch.py','mode:=mock','camera:=false',
-                  'planning_preview:=false','enable_servol:=true','enable_motion:=true')
+                  f'planning_preview:={str(record).lower()}','enable_servol:=true','enable_motion:=true')
             deadline = time.monotonic() + 15
             while not feedback and time.monotonic() < deadline:
                 rclpy.spin_once(node, timeout_sec=.05)
@@ -178,10 +192,17 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
             expert = start('ros2','run','ci05_pick_place','servol_expert','-y', *(['--record', str(bag)] if record else []), '--ros-args',
                            '-r','/gripper/joint_states:=/test/grip_joints',
                            '-r','/ctag2f90_driver/diagnostics:=/test/grip_status',
-                           '-r','/ctag2f90_driver/command:=/test/grip_command')
+                           '-r','/ctag2f90_driver/command:=/test/grip_command', *remaps)
             deadline = time.monotonic() + 100
             while expert.poll() is None and time.monotonic() < deadline:
                 rclpy.spin_once(node, timeout_sec=.05)
+            if drop_step:
+                assert expert.poll() == ServoApproachInterrupted.exit_code
+                assert not commands and len(accepted_targets) == 3 and step_count == 4
+                if record:
+                    assert bag.with_suffix('.partial').is_dir()
+                print('PASS: dropped ServoL step stops the approach before grasp and allows a new attempt', flush=True)
+                return
             if no_start_cube or no_start_target:
                 assert expert.poll() == 3 and not commands and not accepted_targets
                 assert not bag.with_suffix('.partial').exists()
@@ -237,6 +258,8 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
                        for (p0, r0), (p1, r1) in zip(placement_steps, placement_steps[1:])), (
                 'Expected simultaneous position and orientation corrections during placement')
             if record:
+                assert feedback[-1][2] > commands[1][2][2] + .05
+                assert np.linalg.norm(feedback[-1] - home) > .05
                 dest = Path(temp) / 'exported'
                 meta = export(bag, dest)
                 assert meta['expert'] == 'servol' and meta['result'] == 'success'
@@ -276,7 +299,8 @@ if __name__ == '__main__':
     group.add_argument('--no-target-glimpse', action='store_true')
     group.add_argument('--coarse-start', action='store_true')
     group.add_argument('--no-close-pose', action='store_true')
+    group.add_argument('--drop-step', action='store_true')
     parser.add_argument('--record', action='store_true')
     args = parser.parse_args()
     main(args.no_contact, args.no_start_cube, args.no_start_target, args.no_target_glimpse,
-         args.coarse_start, args.no_close_pose, args.record)
+         args.coarse_start, args.no_close_pose, args.record, args.drop_step)

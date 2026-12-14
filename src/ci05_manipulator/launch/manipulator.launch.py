@@ -50,6 +50,8 @@ def setup(context):
             if package == 'iimt_ros2_driver' and value('servol_workspace'):
                 overrides.update({'servol.enabled': True, 'robot_description': description,
                                   'servol.workspace': json.loads(value('servol_workspace'))})
+                if value('servol_tool_envelope'):
+                    overrides['servol.tool_envelope'] = json.loads(value('servol_tool_envelope'))
             if package == 'iimt_ros2_driver' and mode == 'mock':
                 overrides['trajectory_advance_ms'] = 0.0
             if package == 'ctag2f90_driver':
@@ -58,7 +60,11 @@ def setup(context):
                               parameters=[str(config), overrides], remappings=[('joint_states', state_topic)]))
         nodes.append(Node(package='ci05_manipulator', executable='joint_states', output='screen'))
     if camera and 'zed2i' in mount:
-        nodes.append(Node(package='ci05_manipulator', executable='zed_depth_ros', output='screen'))
+        nodes.append(Node(package='ci05_manipulator', executable='zed_depth_ros', output='screen',
+                          parameters=[{'enable_depth': value('zed_depth') == 'true',
+                                       'camera_fps': int(value('zed_fps')),
+                                       'exposure': int(value('zed_exposure')),
+                                       'gain': int(value('zed_gain'))}]))
     elif camera:
         share = Path(get_package_share_directory('realsense2_camera'))
         nodes.append(IncludeLaunchDescription(
@@ -88,8 +94,13 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_motion', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('allow_retarget', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('camera', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('zed_depth', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('zed_fps', default_value='15', choices=['15', '30', '60']),
+        DeclareLaunchArgument('zed_exposure', default_value='48', description='ZED manual exposure (0–100)'),
+        DeclareLaunchArgument('zed_gain', default_value='27', description='ZED manual gain (0–100)'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('servol_workspace', default_value=''),
+        DeclareLaunchArgument('servol_tool_envelope', default_value=''),
         DeclareLaunchArgument('mount_file', default_value=''),
         OpaqueFunction(function=setup),
     ])

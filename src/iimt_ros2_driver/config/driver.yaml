@@ -42,6 +42,7 @@
       a: 60.0
       j: 100.0
       max_joint_span_rad: 0.19
+      max_wrist_span_rad: 0.80  # Applies only when joints 1–5 stay fixed.
     native_movel:
       enabled: true
       speed_mm_s: 200.0

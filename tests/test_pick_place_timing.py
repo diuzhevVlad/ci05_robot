@@ -19,11 +19,11 @@ from ci05_pick_place.node import (
     MissingSurveyDetection, PickPlace, PickupPlanRejected, UnobservableCarry, WaitTimeout, is_movej_path,
 )
 from ci05_pick_place.surface import Surface
-from ci05_pick_place.episode import at, demonstrate, lift_to_target, survey, visible_turn_time
+from ci05_pick_place.episode import at, demonstrate, grasp_orientation, lift_to_target, survey, visible_turn_time
 
 from ci05_manipulator.model import assemble
 from ci05_pick_place.pilz import CUBE_CONTACT_TOLERANCE, PilzPlanner, check_tabletop_travel, motion_request, pose_msg
-from ci05_pick_place.planning import JOINT_SPEED, TCP_SPEED, Planner, scale_timing
+from ci05_pick_place.planning import JOINT_SPEED, TCP_SPEED, Planner, rotation, scale_timing
 
 
 class NativeMoveJPathTest(unittest.TestCase):
@@ -419,34 +419,63 @@ class TcpSpeedTest(unittest.TestCase):
         np.testing.assert_array_equal(saved, target)
         self.assertEqual(orientation.shape, (3, 3))
 
-    def test_reset_runs_three_movel_segments_without_a_survey_or_retract(self):
+    def test_reset_separates_wrist_turns_from_movel_translations(self):
         node = Mock()
         q = np.array([2.64, -.88, .91, -1.60, -1.57, -.13])
         cube = np.array([.4, -.1, .02])
         node.joints.return_value = q
-        node.observation.return_value = cube, .1
+        node.fresh.return_value = 'cube-pose'
+        node.pose.return_value = cube, .1
         node.opening.side_effect = [1., .3701]
         node.jaw_clearance.return_value = .01
         p = node.planner
         p.workspace = dict(center=cube[:2], yaw=0., table_plane=dict(origin_xy=[0., 0.], z_m=0., slope_xy=[0., 0.]))
-        p.frames.side_effect = self.planner.frames
         p.table_center, p.table_yaw = cube[:2], 0.
         p.line.side_effect = ['approach', 'lift', 'carry']
+        p.native_turn.return_value = ('jaw-turn',)
+        p.wrist_roll.return_value = ('cube-turn',)
+        p.lower, p.upper = self.planner.lower, self.planner.upper
         xy = np.array([.58, -.1])
+        turn = np.deg2rad(44.)
+        rng = Mock()
+        rng.uniform.return_value = 44.
+        start = at([.4, -.1, .14], np.diag([1., -1., -1.]))
+        grasp = at(cube + [.002, -.003, .007], grasp_orientation(start, .1))
+        turn_matrix = rotation([0., 0., turn])
+        rotated = at(grasp[:3, 3] + [0., 0., .08], turn_matrix @ grasp[:3, :3])
+        jac = np.zeros((6, 6))
+        jac[5, -1] = -1.
+        p.frames.side_effect = [({'gripper_tcp': tcp}, jac) for tcp in (start, grasp, grasp, grasp, rotated, rotated)]
         with (patch('ci05_pick_place.reset.sample_reset_pose', return_value=xy),
+              patch('ci05_pick_place.reset.np.random.default_rng', return_value=rng),
               patch('ci05_pick_place.reset.update_scene')):
             reset(node)
-        node.observation.assert_called_once_with('cube', 0.)
-        p.native_turn.assert_not_called()
+        node.pose.assert_called_once_with('cube-pose', 'cube')
+        rng.uniform.assert_called_once_with(-45., 45.)
         self.assertEqual(p.line.call_count, 3)
         self.assertAlmostEqual(p.line.call_args_list[0].args[1][2], .027)
+        np.testing.assert_array_equal(p.line.call_args_list[0].args[2], grasp[:3, :3])
         np.testing.assert_allclose(p.place.call_args.args[0], [.58, -.1, .02])
+        self.assertAlmostEqual(p.place.call_args.args[1], .1 + turn)
+        _, lift_xyz, lift_orientation, _, _ = p.line.call_args_list[1].args
+        _, release_xyz, release_orientation, _, _ = p.line.call_args_list[2].args
+        np.testing.assert_allclose(lift_xyz, grasp[:3, 3] + [0., 0., .08])
+        np.testing.assert_array_equal(lift_orientation, grasp[:3, :3])
+        np.testing.assert_array_equal(p.native_turn.call_args_list[0].args[1], grasp[:3, :3])
+        p.wrist_roll.assert_called_once()
+        self.assertAlmostEqual(p.wrist_roll.call_args.args[1], q[-1] - turn)
+        np.testing.assert_array_equal(release_orientation, rotated[:3, :3])
+        np.testing.assert_allclose(release_xyz + turn_matrix @ (cube - grasp[:3, 3]), [.58, -.1, .035])
         self.assertEqual([call.args[:2] for call in node.move.call_args_list],
-                         [('Approach cube', 'approach'), ('Lift cube', 'lift'), ('Move to reset position', 'carry')])
+                         [('Align jaws with cube', 'jaw-turn'), ('Approach cube', 'approach'),
+                          ('Lift cube', 'lift'), ('Rotate cube at clearance', 'cube-turn'),
+                          ('Move to reset position', 'carry')])
         self.assertEqual([call.args[0] for call in node.method_calls if call[0] in ('move', 'grip')],
-                         ['Approach cube', 'Grasp', 'Lift cube', 'Move to reset position', 'Release'])
-        self.assertEqual(p.check_work_surface.call_count, 2)
-        self.assertEqual(node.move.call_args.kwargs['stop_when'], node.holding)
+                         ['Align jaws with cube', 'Approach cube', 'Grasp', 'Lift cube',
+                          'Rotate cube at clearance', 'Move to reset position', 'Release'])
+        self.assertEqual(p.check_work_surface.call_count, 3)
+        self.assertEqual(node.move.call_args_list[3].kwargs['stop_when'], node.holding)
+        self.assertEqual(node.move.call_args_list[4].kwargs['stop_when'], node.holding)
 
     def test_reset_offsets_from_low_pose_and_requires_a_new_cube_detection(self):
         node = Mock()

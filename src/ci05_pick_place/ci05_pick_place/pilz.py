@@ -158,12 +158,18 @@ class PilzPlanner(Planner):
             raise ValueError('Invalid arm driver limits for trajectory timing')
         self.execution_limits = np.minimum(velocity, step * rate), acceleration
         self.movej_max_span = params[4].double_value
+        self.movej_max_wrist_span = self.movej_max_span
 
     def require_native_movel(self):
         self.native_only = True
         names = ['use_mock_hardware', 'robot_ip', 'port']
         params = call(self.client, GetParameters, '/iimt_ros2_driver/get_parameters',
                       GetParameters.Request(names=names)).values
+        # Older drivers return an empty response for requests that include an undeclared parameter.
+        wrist = call(self.client, GetParameters, '/iimt_ros2_driver/get_parameters',
+                     GetParameters.Request(names=['native_movej.max_wrist_span_rad'])).values
+        if wrist:
+            self.movej_max_wrist_span = max(self.movej_max_span, wrist[0].double_value)
         if not params[0].bool_value:
             self.controller_kinematics = ControllerKinematics(params[1].string_value, params[2].integer_value)
 
@@ -300,19 +306,52 @@ class PilzPlanner(Planner):
         joints = result.solution.joint_state
         return np.array([joints.position[joints.name.index(name)] for name in JOINTS])
 
-    def native_turn(self, q, orientation, table, opening, *, max_span=.6):
-        start = self.frames(q, opening)[0]['gripper_tcp']
-        if Rotation.from_matrix(start[:3, :3].T @ orientation).magnitude() <= .015:
-            return ()
-        update_scene(self.client, table_box(*self.table_center, table, self.table_yaw), self.objects)
-        target = self.endpoint_ik(q, start[:3, 3], orientation, opening)
+    def native_movej_span(self, start, target):
+        if np.all(np.abs(target[:-1] - start[:-1]) <= 1e-8):
+            return self.movej_max_wrist_span
+        return self.movej_max_span
+
+    def native_joint_line(self, q, target, table, opening):
         span = np.max(abs(target - q))
-        if not .001 < span <= max_span or self.movej_max_span <= 0.:
-            raise ValueError('No short native joint turn to the required tool orientation')
-        stops = np.linspace(q, target, int(np.ceil(span / self.movej_max_span)) + 1)
+        limit = self.native_movej_span(q, target)
+        if limit <= 0.:
+            raise ValueError('Invalid native MoveJ span')
+        stops = np.linspace(q, target, int(np.ceil(span / limit)) + 1)
         return tuple(NativeJointMotion(*self.cartesian_trajectory(
             np.array([before, after]), JOINT_SPEED, TCP_SPEED, table, opening, np.array([0., 1.])))
             for before, after in zip(stops, stops[1:]))
+
+    def wrist_roll(self, q, angle, table, opening):
+        if abs(angle - q[-1]) <= .003:
+            return ()
+        if not self.lower[-1] < angle < self.upper[-1]:
+            raise ValueError('Wrist roll exceeds joint6 limits')
+        target = q.copy()
+        target[-1] = angle
+        update_scene(self.client, table_box(*self.table_center, table, self.table_yaw), self.objects)
+        return self.native_joint_line(q, target, table, opening)
+
+    def native_turn(self, q, orientation, table, opening, *, max_span=.6):
+        frames, jac = self.frames(q, opening)
+        start = frames['gripper_tcp']
+        turn = Rotation.from_matrix(orientation @ start[:3, :3].T).as_rotvec()
+        if np.linalg.norm(turn) <= .015:
+            return ()
+        # Use the known wrist axis for a pure roll instead of asking IK to choose a branch.
+        wrist_axis = jac[3:, -1]
+        roll = turn @ wrist_axis
+        wrist_angle = q[-1] + roll
+        if np.linalg.norm(turn - roll * wrist_axis) <= .001 and self.lower[-1] < wrist_angle < self.upper[-1]:
+            wrist = q.copy()
+            wrist[-1] = wrist_angle
+            end = self.frames(wrist, opening)[0]['gripper_tcp']
+            if np.linalg.norm(end[:3, 3] - start[:3, 3]) <= .0002 and abs(roll) <= max_span:
+                return self.wrist_roll(q, wrist_angle, table, opening)
+        update_scene(self.client, table_box(*self.table_center, table, self.table_yaw), self.objects)
+        target = self.endpoint_ik(q, start[:3, 3], orientation, opening)
+        if not .001 < np.max(abs(target - q)) <= max_span:
+            raise ValueError('No short native joint turn to the required tool orientation')
+        return self.native_joint_line(q, target, table, opening)
 
     def sequence_result(self, request, q, goal, orientation, table, opening, length):
         result = call(self.client, GetMotionSequence, 'plan_sequence_path', request).response

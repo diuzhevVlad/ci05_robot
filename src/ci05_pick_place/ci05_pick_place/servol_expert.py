@@ -12,10 +12,13 @@ from scipy.spatial.transform import Rotation
 
 from .detection import CUBE, PAPER_SIDE
 from .episode import RELEASE_CLEARANCE, at, grasp_orientation, placement_result
-from .node import CUBE_GRASP_TARGET, JAW_CLEARANCE, MissingSurveyDetection, WaitTimeout, run_node, wait
+from .node import (
+    ARM_DIAGNOSTICS, CUBE_GRASP_TARGET, JAW_CLEARANCE, MissingSurveyDetection, ServoApproachInterrupted,
+    WaitTimeout, run_node, wait,
+)
 from .planning import neutral_wrist_pose
 from .recording import record_episode
-from .servo_motion import ServoMotion, smoothstep
+from .servo_motion import ServoMotion, ServoStepTimeout, smoothstep
 from .views import camera_model, camera_pose
 
 
@@ -81,11 +84,11 @@ def point_tool_at(point, object_center, final_orientation, blend):
     if length < 1e-9 or blend == 0.:
         return final_orientation
     angle = np.arctan2(length, forward @ direction)
-    tilt = min(angle, np.deg2rad(25.)) * blend
+    tilt = min(angle, np.deg2rad(15.)) * blend
     return Rotation.from_rotvec(axis * (tilt / length)).as_matrix() @ final_orientation
 
 
-def grasp(motion, start, cube, yaw):
+def grasp_approach(motion, start, cube, yaw):
     n = motion.node
     hint = cube
     view = cube_view(motion, hint, start) if yaw is None else None
@@ -100,7 +103,8 @@ def grasp(motion, start, cube, yaw):
         pick = at(cube, orient)
         clearance = n.jaw_clearance(n.joints(), n.opening(), CUBE_GRASP_TARGET, motion.table, tool_pose=pick)
         pick[2, 3] += max(0., JAW_CLEARANCE + .001 - clearance)
-        pick[2, 3] = max(pick[2, 3], motion.table.height(cube[:2]) + .006)
+        guard_floor = motion.table_guard.minimum_tcp_z(cube[:2], Rotation.from_matrix(orient))
+        pick[2, 3] = max(pick[2, 3], motion.table.height(cube[:2]) + .006, guard_floor + .001)
         return pick
 
     pick = grasp_pose(motion.feedback()) if yaw is not None else None
@@ -140,17 +144,43 @@ def grasp(motion, start, cube, yaw):
             raise MissingSurveyDetection('Close view: missing fresh cube pose near the coarse center')
         return False
 
-    motion.drive('Approach and descend to grasp', approach, position_tolerance=.001, goal_ready=grasp_ready)
+    return approach, grasp_ready, lambda: (cube, yaw, pick)
+
+
+def grasp(motion, start, cube, yaw):
+    n = motion.node
+    approach, grasp_ready, solution = grasp_approach(motion, start, cube, yaw)
+    try:
+        motion.drive('Approach and descend to grasp', approach, position_tolerance=.001, goal_ready=grasp_ready)
+    except ServoStepTimeout as error:
+        try:
+            motion.confirm_interrupted_approach_idle(error.stamp)
+        except RuntimeError as recovery_error:
+            raise RuntimeError(f'{error}. {recovery_error}') from recovery_error
+        raise ServoApproachInterrupted(f'{error}. Arm idle and jaws open after interrupted approach') from error
     measured, _ = motion.feedback()
     n.get_logger().info(f'Grasp arrival (mm): measured TCP={np.round(measured * 1000, 1)}')
     n.grip('Grasp', CUBE_GRASP_TARGET, motion.table, guard=motion.ready, on_wait=motion.hold_step)
     n.holding()
     motion.carrying = True
+    cube, yaw, pick = solution()
     return cube, yaw, pick[:3, 2]
 
 
-def retreat_until_visible(motion, start, grasp_point, grip_axes, held, target):
-    node = motion.node
+def target_in_view(node, target, since=0):
+    for topic in ('target_center', 'target'):
+        msg = node.fresh('/ci05_vision/' + topic, since)
+        if msg is None or msg.header.frame_id != 'base_link':
+            continue
+        p = msg.point if topic == 'target_center' else msg.pose.position
+        dx, dy, dz = np.array([p.x, p.y, p.z]) - target
+        # A clipped centroid can lie near the rim. Use it only as a visibility cue.
+        if np.hypot(dx, dy) <= PAPER_SIDE / np.sqrt(2) + .020 and abs(dz) <= .025:
+            return True
+    return None
+
+
+def retreat_approach(motion, start, grasp_point, grip_axes, held):
     turn = (Rotation.from_matrix(start[:3, :3]) * grip_axes.inv()).as_rotvec()
 
     def clearance(actual):
@@ -163,31 +193,59 @@ def retreat_until_visible(motion, start, grasp_point, grip_axes, held, target):
         heading = Rotation.from_rotvec(blend * turn) * grip_axes
         return at(np.r_[xy, start[2, 3]], heading.as_matrix())
 
+    return retreat, clearance
+
+
+def retreat_until_visible(motion, start, grasp_point, grip_axes, held, target):
+    node = motion.node
+    retreat, clearance = retreat_approach(motion, start, grasp_point, grip_axes, held)
     since = node.get_clock().now().nanoseconds * 1e-9
 
     def visible(actual):
         if clearance(actual) < .035:
             return None
-        for topic in ('target_center', 'target'):
-            msg = node.fresh('/ci05_vision/' + topic, since)
-            if msg is None or msg.header.frame_id != 'base_link':
-                continue
-            p = msg.point if topic == 'target_center' else msg.pose.position
-            dx, dy, dz = np.array([p.x, p.y, p.z]) - target
-            # A clipped centroid can lie near the rim. Use it only as a visibility cue.
-            if np.hypot(dx, dy) <= PAPER_SIDE / np.sqrt(2) + .020 and abs(dz) <= .025:
-                return True
-        return None
+        return target_in_view(node, target, since)
 
     motion.drive_until_seen('Return toward the starting view until the target is visible', retreat, visible)
 
 
-def transfer(motion, start, cube, yaw, target):
+def inspect_placement(motion, target):
+    node = motion.node
+    last_step = (motion.last_sent or 0) * 1e-9
+
+    def servo_idle():
+        msg = node.fresh(ARM_DIAGNOSTICS, last_step)
+        if msg is not None and msg.status:
+            fields = {item.key: item.value for item in msg.status[0].values}
+            if fields.get('servol_active') == 'false' and fields.get('active_goal') == 'false':
+                return True
+        return None
+
+    bag = node.bag
+    bag.end_servo()
+    node.bag = None
+    try:
+        # Stop refreshing ServoL targets and let the driver settle before native motion.
+        wait(servo_idle, 4., 'ServoL did not go idle for inspection MoveL')
+        q, opening = node.joints(), node.opening()
+        tcp = motion.planner.frames(q, opening)[0]['gripper_tcp']
+        mount, _ = camera_model(node)
+        camera = tcp @ mount
+        top = target + [0., 0., CUBE]
+        camera_center = top - .35 * camera[:3, 2] + .028 * camera[:3, 1]
+        xyz = camera_center - tcp[:3, :3] @ mount[:3, 3]
+        path = motion.planner.line(q, xyz, tcp[:3, :3], motion.table, opening)
+        arrived = node.move('Inspect placement with MoveL', path, table=motion.table, opening=opening)
+    finally:
+        node.bag = bag
+    node.event('inspection')
+    bag.result = placement_result(node, arrived)
+    node.event('result ' + bag.result)
+    node.get_logger().info('Placement estimate: ' + bag.result)
+
+
+def pick_cube(motion, start, cube, yaw):
     n = motion.node
-    if n.bag:
-        n.bag.start_servo()
-        n.event('servol')
-        n.event('start')
     cube, yaw, tool_axis = grasp(motion, start, cube, yaw)
     n.event('grasp')
     grasp_point, grip_axes = motion.feedback()
@@ -196,8 +254,11 @@ def transfer(motion, start, cube, yaw, target):
     corners = np.array([(x, y, z) for x in (-.5, .5) for y in (-.5, .5) for z in (-.5, .5)]) * CUBE
     cube_axes = motion.table.axes(yaw)
     held = grip_axes.inv().apply(corners @ cube_axes.T + cube - grasp_point)
-    retreat_until_visible(motion, start, grasp_point, grip_axes, held, target)
-    n.event('target_visible')
+    return grasp_point, grip_axes, held, tool_axis, offset
+
+
+def placement_approach(motion, target, tool_axis, offset):
+    n = motion.node
     drop = target + [0., 0., CUBE / 2 + RELEASE_CLEARANCE]
     release = neutral_wrist_pose(motion.planner, n.joints(), drop, tool_axis, offset)
     release_axes = Rotation.from_matrix(release[:3, :3])
@@ -215,24 +276,34 @@ def transfer(motion, start, cube, yaw, target):
         goal[2, 3] += max(0., motion.table.height(held_center[:2])-target[2]) * smoothstep(distance / (PAPER_SIDE/2))
         return goal
 
+    return place
+
+
+def place_cube(motion, target, tool_axis, offset):
+    n = motion.node
+    place = placement_approach(motion, target, tool_axis, offset)
+    # Wrist IK can outlast the stream watchdog. Begin the next phase from settled feedback.
+    motion.resume_after_phase_gap()
     motion.drive('Approach target and descend to release', place, neutral=True)
     n.grip('Release', 0, motion.table, guard=motion.ready,
            on_wait=lambda: motion.hold_step(check_contact=False))
     motion.carrying = False
     n.event('release')
     n.event('task_end')
-    if n.bag:
-        n.bag.end_servo()
-        clear = release.copy()
-        clear[2, 3] += .060
-        motion.drive('Clear released cube for inspection', clear)
-        motion.drive('Inspect placement from the starting view', start)
-        n.event('inspection')
-        arrived = n.get_clock().now().nanoseconds * 1e-9
-        result = placement_result(n, arrived, on_wait=motion.hold_step)
-        n.bag.result = result
-        n.event('result ' + result)
-        n.get_logger().info('Placement estimate: ' + result)
+
+
+def transfer(motion, start, cube, yaw, target, *, demonstration=True):
+    n = motion.node
+    if demonstration and n.bag:
+        n.bag.start_servo()
+        n.event('servol')
+        n.event('start')
+    point, axes, held, tool_axis, offset = pick_cube(motion, start, cube, yaw)
+    retreat_until_visible(motion, start, point, axes, held, target)
+    n.event('target_visible')
+    place_cube(motion, target, tool_axis, offset)
+    if demonstration and n.bag:
+        inspect_placement(motion, target)
     n.get_logger().info('Release confirmed; episode complete')
 
 
@@ -265,4 +336,5 @@ def main():
     gains = (position, rotation)
     if any(not np.isfinite(g).all() or g[0] <= 0 or min(g[1:]) < 0 for g in gains):
         parser.error('Require finite gains with kp > 0 and ki, kd >= 0')
-    run_node(lambda node: run(node, gains, args.record), args.y, 'servol_expert')
+    run_node(lambda node: run(node, gains, args.record), args.y, 'servol_expert',
+             planned=args.record is not None, native_only=args.record is not None)

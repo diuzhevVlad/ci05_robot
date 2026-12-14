@@ -1,7 +1,7 @@
 import math
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -9,23 +9,48 @@ import yaml
 
 from ci05_manipulator.model import assemble
 from ci05_pick_place.planning import Planner, rotation
-from ci05_pick_place.node import PickPlace
+from ci05_pick_place.node import MissingSurveyDetection, PickPlace, WaitTimeout
 from ci05_pick_place.detection import POSE_WINDOW
 from geometry_msgs.msg import PoseStamped
 from ci05_pick_place.table_camera import table_workspace
 from ci05_pick_place.episode import release_pose
-from ci05_pick_place.reset import sample_reset_pose
+from ci05_pick_place.reset import reset, sample_reset_pose
 
 
 class CubeResetTest(unittest.TestCase):
+    def test_coarse_detection_triggers_close_view_from_high_start(self):
+        node = Mock()
+        node.planner.workspace = dict(low=[.2, -.4], high=[.8, .2],
+                                      table_plane=dict(origin_xy=[0., 0.], z_m=0., slope_xy=[0., 0.]))
+        tcp = np.diag([1., -1., -1., 1.])
+        tcp[:3, 3] = [.4, -.1, .55]
+        node.planner.frames.return_value = ({'gripper_tcp': tcp}, None)
+        node.opening.return_value = 1.
+        node.fresh.side_effect = lambda topic: {'/ci05_vision/approach_center': 'hint'}.get(topic)
+        node.approach_center.return_value = np.array([.6, -.2, .02])
+        node.move.return_value = 5.
+        node.observation.side_effect = WaitTimeout('Missing pose')
+        with patch('ci05_pick_place.reset.camera_model', return_value=(np.eye(4), None)):
+            with self.assertRaisesRegex(MissingSurveyDetection, 'full cube pose from the close view'):
+                reset(node)
+        _, xyz, orientation, _, _ = node.planner.line.call_args.args
+        np.testing.assert_allclose(xyz, [.6, -.226, .36])
+        np.testing.assert_array_equal(orientation, tcp[:3, :3])
+        node.move.assert_called_once()
+        node.observation.assert_called_once_with('cube', 5.)
+        node.grip.assert_not_called()
+
     def test_samples_stay_in_the_taught_area(self):
         rng = np.random.default_rng(4)
         cube = np.array([.40, -.10, .025])
-        low, high = [.2, -.35], [.65, .25]
+        low, high = np.array([.2, -.35]), np.array([.65, .25])
+        farthest_x = low[0]
         for _ in range(300):
             xy = sample_reset_pose(rng, cube, dict(low=low, high=high))
-            self.assertTrue(np.all(low <= xy) and np.all(xy <= high))
+            self.assertTrue(np.all(low + .10 <= xy) and np.all(xy <= high - [.05, .10]))
+            farthest_x = max(farthest_x, xy[0])
             self.assertTrue(.15 <= np.linalg.norm(xy - cube[:2]) <= .30)
+        self.assertGreater(farthest_x, high[0] - .10)
         with self.assertRaises(ValueError):
             sample_reset_pose(rng, cube, dict(low=cube[:2] - .02, high=cube[:2] + .02))
 
@@ -75,16 +100,23 @@ class CubeResetTest(unittest.TestCase):
         center = np.array([.4, -.2])
         yaw = .7
         axes = rotation([0., 0., yaw])[:2, :2]
-        cube = np.r_[center + axes @ [.1, .13], .02]
         workspace = dict(center=center, yaw=yaw)
-        farthest = 0.
-        for _ in range(500):
-            xy = sample_reset_pose(rng, cube, workspace)
-            self.assertTrue(np.all(abs(axes.T @ (xy - center)) <= [.56, .26]))
-            distance = np.linalg.norm(xy - cube[:2])
-            self.assertTrue(.15 <= distance <= .30)
-            farthest = max(farthest, distance)
-        self.assertGreater(farthest, .29)
+        for start in ([.1, -.05], [.58, .28]):
+            with self.subTest(start=start):
+                cube = np.r_[center + axes @ start, .02]
+                farthest = 0.
+                min_short = .21
+                for _ in range(500):
+                    xy = sample_reset_pose(rng, cube, workspace)
+                    local = axes.T @ (xy - center)
+                    self.assertTrue(np.all([-.51, -.26] <= local) and np.all(local <= [.51, .21]))
+                    min_short = min(min_short, local[1])
+                    distance = np.linalg.norm(xy - cube[:2])
+                    self.assertTrue(.15 <= distance <= .30)
+                    farthest = max(farthest, distance)
+                self.assertGreater(farthest, .29)
+                if start[1] < 0:
+                    self.assertLess(min_short, -.21)
 
     def test_transfer_rotates_an_off_center_grasp(self):
         src = Path(__file__).resolve().parents[1] / 'src'

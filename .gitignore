@@ -8,6 +8,7 @@ __pycache__/
 *.usdc
 .pixi/
 /recordings/
+/recordings_dagger/
 /recordings_servol/
 /exports_servol/
 /training/

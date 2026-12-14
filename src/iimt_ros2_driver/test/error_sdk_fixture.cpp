@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 
@@ -41,6 +42,25 @@ BOOL API_GetRobotJointRad(JTRHD, JointRad *state) {
     delayed.pop_front();
   }
   std::copy(position.begin(), position.end(), state->robotRad);
+  if (enabled("IIMT_TEST_NATIVE_SETTLING") || enabled("IIMT_TEST_NATIVE_UNSETTLED")) {
+    static Clock::time_point first;
+    static double offset = .00035;
+    const char *trigger = std::getenv("IIMT_TEST_SETTLING_TRIGGER");
+    if (first == Clock::time_point{} && trigger && std::filesystem::exists(trigger))
+      first = now;
+    if (first != Clock::time_point{}) {
+      if (enabled("IIMT_TEST_NATIVE_UNSETTLED") || now - first < std::chrono::milliseconds(600)) {
+        state->robotRad[0] += offset;
+        offset = -offset;
+      } else {
+        static bool logged_quiet = false;
+        if (!logged_quiet) {
+          std::fprintf(stderr, "fixture: feedback settled\n");
+          logged_quiet = true;
+        }
+      }
+    }
+  }
   if (position[0] == .1 && enabled("IIMT_TEST_OSCILLATE")) {
     static double offset = .0008;
     state->robotRad[0] += offset;
@@ -119,7 +139,19 @@ BOOL API_ClearUnfinishedTrajectory(JTRHD) {
 }
 BOOL API_GetRobotStatus(JTRHD, RobotStatus &status) {
   static unsigned samples = 0;
-  status = !enabled("IIMT_TEST_NATIVE_STANDBY") && samples++ == 0 ? ROBOT_AUTORUN : ROBOT_STANDBY;
+  const bool from_stop = enabled("IIMT_TEST_HANDOFF_INITIAL_STOP");
+  const bool stuck = enabled("IIMT_TEST_HANDOFF_STUCK");
+  if (from_stop || stuck || enabled("IIMT_TEST_HANDOFF_STOP")) {
+    if (samples++ == 0 && !from_stop) {
+      status = ROBOT_AUTORUN;
+    } else {
+      static const auto first_stop = Clock::now();
+      status = stuck || Clock::now() - first_stop < std::chrono::milliseconds(250) ? ROBOT_STOP : ROBOT_STANDBY;
+    }
+    std::fprintf(stderr, "fixture: robot status %d\n", static_cast<int>(status));
+  } else {
+    status = !enabled("IIMT_TEST_NATIVE_STANDBY") && samples++ == 0 ? ROBOT_AUTORUN : ROBOT_STANDBY;
+  }
   return TRUE;
 }
 BOOL API_GetRobotErrorCode(JTRHD, int &) {

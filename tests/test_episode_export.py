@@ -14,7 +14,7 @@ import yaml
 from scipy.spatial.transform import Rotation
 
 from ci05_manipulator.model import assemble
-from ci05_pick_place.export import RGB, export, servo_poses
+from ci05_pick_place.export import RGB, correction_windows, export, servo_poses
 from ci05_pick_place.node import joint_trajectory
 from ci05_pick_place.planning import Planner
 from ci05_pick_place.recording import EpisodeBag
@@ -31,6 +31,15 @@ class ExportTest(unittest.TestCase):
         poses, usable = servo_poses(planner, samples, joints, grid, 150)
         np.testing.assert_allclose(np.asarray(poses)[:, 0], [.1, .2, .3, .3, .4, .5])
         np.testing.assert_array_equal(usable, [True, False, False, False, True])
+
+    def test_grasp_correction_survives_an_incomplete_placement(self):
+        events = dict(dagger_policy_end=10, dagger_grasp_start=20, grasp=30, carry_start=31,
+                      dagger_grasp_end=40, dagger_policy_resume_start=50, dagger_policy_resume_end=60,
+                      dagger_place_start=70, target_visible=80)
+        grasp = ('grasp', 20, 40, False, [1])
+        self.assertEqual(correction_windows(events), [grasp])
+        events.update(release=90, task_end=91, dagger_place_end=100)
+        self.assertEqual(correction_windows(events), [grasp, ('place', 70, 100, True, [0])])
 
     def test_driver_clock_causal_images_and_local_action_roundtrip(self):
         for continuous in (False, True):
@@ -128,3 +137,61 @@ class ExportTest(unittest.TestCase):
             np.testing.assert_allclose(pose, planner.frames(q)[0]['gripper_tcp'], atol=1e-7)
             self.assertEqual({p.name for p in dest.glob('*.png')}, {f'{r}.png' for r in data['receipt_ns']})
             np.testing.assert_array_equal(cv2.imread(str(dest / '1010000000.png'))[0, 0], [0, 0, 255])
+
+    def test_dagger_export_uses_only_expert_corrections(self):
+        src = Path(__file__).resolve().parents[1] / 'src'
+        mount = yaml.safe_load((src / 'ci05_manipulator/config/mount.yaml').read_text())
+        model = ET.tostring(assemble(src / 'ci05_description', src / 'ctag2f90_description', mount),
+                            encoding='unicode')
+        for retreat in (False, True):
+            with self.subTest(retreat=retreat), TemporaryDirectory() as tmp:
+                path, dest = Path(tmp) / 'episode_001', Path(tmp) / 'out'
+                writer = EpisodeBag(Mock(), path, servol=True, dagger=True)
+                writer.active = True
+
+                def write(topic, msg, ms):
+                    if hasattr(msg, 'header'):
+                        msg.header.stamp.sec = 1
+                        msg.header.stamp.nanosec = ms * 1_000_000
+                    writer.receive(topic, serialize_message(msg), 10**9 + ms * 10**6)
+
+                def event(text, ms):
+                    write('/pick_place/event', String(data=text), ms)
+
+                write('/robot_description', String(data=model), 0)
+                event('dagger', 1)
+                event('dagger_policy_start', 2)
+                arm = JointState(name=[f'joint{i}' for i in range(1, 7)], position=[0.] * 6)
+                write('/iimt_ros2_driver/setpoint', arm, 100)
+                write('/ctag2f90_driver/command', UInt16(data=5900 if retreat else 0), 110)
+                event('dagger_policy_end', 150)
+                event('dagger_retreat' if retreat else 'dagger_pickup', 398)
+                event('dagger_expert_start', 400)
+                image = Image(width=2, height=1, encoding='rgb8', step=6, data=[255, 0, 0] * 2)
+                jaw = JointState(name=['gripper_joint'], position=[.5 if retreat else 1.])
+                for ms in range(390, 801, 10):
+                    arm.position = [1. + (ms - 390) / 1000] + [0.] * 5
+                    write(RGB, image, ms)
+                    write('/arm/joint_states', arm, ms)
+                    write('/gripper/joint_states', jaw, ms)
+                    if ms > 400:
+                        write('/iimt_ros2_driver/setpoint', arm, ms)
+                    if not retreat and ms == 500:
+                        write('/ctag2f90_driver/command', UInt16(data=5900), ms)
+                        event('grasp', ms)
+                        event('carry_start', ms)
+                    if ms == 600:
+                        event('target_visible', ms)
+                    if not retreat and ms == 700:
+                        write('/ctag2f90_driver/command', UInt16(data=0), ms)
+                        event('release', ms)
+                        event('task_end', ms)
+                event('dagger_expert_end', 801)
+                writer.writer.close()
+                meta = export(path, dest)
+                self.assertEqual(meta['intervention'], 'retreat' if retreat else 'pickup')
+                with np.load(dest / 'steps.npz') as data:
+                    np.testing.assert_array_equal(data['time_ns'], [1400000000, 1500000000, 1600000000, 1700000000])
+                    np.testing.assert_array_equal(data['action_valid'], [True] * 4)
+                    np.testing.assert_array_equal(data['action'][:, 6], [1] * 4 if retreat else [1, 1, 0, 0])
+                    self.assertLess(np.linalg.norm(data['action'][0, 3:6]), .15)

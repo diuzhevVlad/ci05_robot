@@ -4,19 +4,27 @@ import time
 
 import numpy as np
 from geometry_msgs.msg import PoseStamped
+from rcl_interfaces.srv import GetParameters
 from rclpy.qos import qos_profile_sensor_data
 from scipy.spatial.transform import Rotation
 
 from .motion_limits import EXPERT_ANGULAR_SPEED, EXPERT_TCP_SPEED, TRAINING_HZ
-from .node import wait
+from .node import WaitTimeout, resolve, wait
 from .planning import Planner
-from .servol_safety import components
+from .servol_safety import TableGuard, components
 from .surface import Surface
 from .table_camera import table_bounds, workspace_file
 from .vla_provider import ARM, MAX_AGE_NS, RAW, decode, stamp_ns
 
 
 PERIOD = 1 / TRAINING_HZ
+WATCHDOG_NS = 200_000_000  # Driver's ServoL decision deadline.
+
+
+class ServoStepTimeout(WaitTimeout):
+    def __init__(self, stamp, message):
+        super().__init__(message)
+        self.stamp = stamp
 
 
 def limit(vector, maximum):
@@ -67,11 +75,12 @@ class ServoMotion:
     def __init__(self, node, gains):
         self.node = node
         self.gains = gains
-        workspace = json.loads(workspace_file().read_text())
-        self.table = Surface.from_workspace(workspace)
-        self.bounds = table_bounds(workspace)
-        self.planner = node.planner = Planner(node.sample('/robot_description').data)
-        self.planner.workspace = workspace
+        if not hasattr(node, 'planner'):
+            node.planner = Planner(node.sample('/robot_description').data)
+            node.planner.workspace = json.loads(workspace_file().read_text())
+        self.planner = node.planner
+        self.table = Surface.from_workspace(self.planner.workspace)
+        self.bounds = table_bounds(self.planner.workspace)
         node.subscribe(PoseStamped, ARM+'servol_tcp', qos_profile_sensor_data)
         node.subscribe(PoseStamped, ARM+'servol_accepted', 1)
         self.steps = node.create_publisher(PoseStamped, RAW, 1)
@@ -94,6 +103,16 @@ class ServoMotion:
         self.ready()
         if n.opening() < 1 - 100/9000:
             raise ValueError('Start with open, empty jaws')
+        client = n.create_client(GetParameters, '/servol_safety/get_parameters')
+        try:
+            if not client.wait_for_service(timeout_sec=3.):
+                raise RuntimeError('ServoL safety parameters unavailable')
+            request = GetParameters.Request(names=['workspace', 'margin_m', 'tool_envelope'])
+            workspace, margin, tool = resolve(client.call_async(request), 3.).values
+            self.table_guard = TableGuard(workspace.double_array_value, margin.double_value,
+                                          tool.double_array_value)
+        finally:
+            n.destroy_client(client)
 
     def feedback(self):
         msg = self.node.latest.get(ARM+'servol_tcp')
@@ -158,15 +177,54 @@ class ServoMotion:
             self.send(action, n.get_clock().now())
             previous = start
             time.sleep(max(0., start + PERIOD - time.monotonic()))
-        raise RuntimeError(name + ': TCP did not converge within 45 s')
+        raise RuntimeError(f'{name}: TCP did not converge within 45 s '
+                           f'(position error {errors[0] * 1000:.2f} mm, '
+                           f'orientation error {np.degrees(errors[1]):.2f} deg)')
 
     def send(self, action, now):
+        if self.last_sent is not None and now.nanoseconds - self.last_sent >= WATCHDOG_NS:
+            gap_ms = (now.nanoseconds - self.last_sent) / 1e6
+            raise ServoStepTimeout(self.last_sent, f'ServoL command gap reached {gap_ms:.0f} ms')
         delta, _ = decode(action, now.to_msg())
         self.steps.publish(delta)
         # Check acceptance even if the next phase starts after a long pause.
-        wait(lambda: self.accepted(now.nanoseconds), .145,
-             'ServoL step was not accepted by the driver')
+        try:
+            wait(lambda: self.accepted(now.nanoseconds), .145,
+                 'ServoL step was not accepted by the driver')
+        except WaitTimeout as error:
+            raise ServoStepTimeout(now.nanoseconds, str(error)) from error
         self.last_sent = now.nanoseconds
+
+    def wait_idle(self, stamp):
+        n = self.node
+
+        def idle():
+            msg = n.latest.get(ARM+'diagnostics')
+            if not msg or not msg.status or stamp_ns(msg) <= stamp + WATCHDOG_NS:
+                return None
+            entry = msg.status[0]
+            if ord(entry.level) >= 2:
+                raise RuntimeError('Arm unavailable after ServoL interruption: ' + entry.message)
+            fields = {v.key: v.value for v in entry.values}
+            if all(fields.get(key) == 'false' for key in ('servol_active', 'active_goal', 'stop_pending')):
+                return True
+            return None
+
+        wait(idle, 3., 'Could not confirm an idle arm after the ServoL watchdog')
+        self.ready()
+        self.feedback()
+
+    def resume_after_phase_gap(self):
+        stamp = self.last_sent
+        age = self.node.get_clock().now().nanoseconds - stamp if stamp is not None else 0
+        if age >= MAX_AGE_NS:
+            self.wait_idle(stamp)
+            self.last_sent = None
+
+    def confirm_interrupted_approach_idle(self, stamp):
+        self.wait_idle(stamp)
+        if self.node.opening() < 1 - 100/9000:
+            raise RuntimeError('Could not confirm open jaws after the ServoL interruption')
 
     def hold_step(self, *, check_contact=True):
         # A zero local step repeats the controller-acknowledged pose. Stamp it

@@ -13,6 +13,13 @@ class ServoCommandHistory {
   std::deque<std::pair<Time, Joints>> sent_;
   Time confirmed_{};
 
+  static bool near(const Joints &a, const Joints &b, double tolerance) {
+    for (size_t i = 0; i < a.size(); ++i)
+      if (std::abs(a[i] - b[i]) > tolerance)
+        return false;
+    return true;
+  }
+
 public:
   void reset(Time start, const Joints &measured) {
     sent_.clear();
@@ -36,20 +43,22 @@ public:
         continue;
       if (time > read_started)
         break;
-      for (size_t i = 0; i < q.size(); ++i)
-        if (std::abs(q[i] - actual[i]) > tolerance)
-          return;
+      if (!near(q, actual, tolerance))
+        return;
       confirmed_ = time;
     }
+  }
+
+  bool endpoint_near(const Joints &measured, double tolerance) const {
+    return !sent_.empty() && near(sent_.back().second, measured, tolerance);
   }
 
   bool all_near(const Joints &measured, double tolerance) const {
     for (const auto &[time, q] : sent_) {
       if (time <= confirmed_ && time != sent_.back().first)
         continue;
-      for (size_t i = 0; i < q.size(); ++i)
-        if (std::abs(q[i] - measured[i]) > tolerance)
-          return false;
+      if (!near(q, measured, tolerance))
+        return false;
     }
     return !sent_.empty();
   }

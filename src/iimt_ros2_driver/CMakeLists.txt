@@ -86,6 +86,10 @@ if(BUILD_TESTING)
   add_executable(iimt_trajectory_test test/trajectory_test.cpp)
   target_include_directories(iimt_trajectory_test PRIVATE include)
   add_test(NAME iimt_trajectory_test COMMAND iimt_trajectory_test)
+  add_executable(iimt_cartesian_servo_test test/cartesian_servo_test.cpp)
+  target_link_libraries(iimt_cartesian_servo_test ci05_cartesian_servo)
+  add_test(NAME iimt_cartesian_servo_test COMMAND iimt_cartesian_servo_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ci05_description/urdf/ci05.urdf)
 endif()
 
 ament_package()

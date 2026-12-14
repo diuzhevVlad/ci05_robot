@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Lock
 
 from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PointStamped, PoseStamped
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.serialization import serialize_message
 from rosbag2_py import ConverterOptions, SequentialWriter, StorageOptions, TopicMetadata
@@ -28,6 +28,15 @@ DRIVER = {'/iimt_ros2_driver/trajectory_timing': DiagnosticArray,
           '/iimt_ros2_driver/setpoint': JointState}
 SERVO = {'/iimt_ros2_driver/setpoint': JointState, '/vla/tcp_delta': PoseStamped,
          '/iimt_ros2_driver/servol_accepted': PoseStamped, '/iimt_ros2_driver/servol_tcp': PoseStamped}
+DAGGER_ARM = '/dagger/policy_arm'
+DAGGER_JAWS = '/dagger/policy_jaws'
+DAGGER = {
+    DAGGER_ARM: PoseStamped, DAGGER_JAWS: UInt16,
+    '/dagger_policy/tcp_delta': PoseStamped, '/dagger_policy/gripper_target': UInt16,
+    '/ci05_vision/cube': PoseStamped, '/ci05_vision/target': PoseStamped,
+    '/ci05_vision/approach_center': PointStamped, '/ci05_vision/target_center': PointStamped,
+    '/iimt_ros2_driver/diagnostics': DiagnosticArray,
+}
 COMMANDS = {
     '/pick_place/event': String, '/pick_place/calibration': String, '/robot_description': String,
     '/pick_place/trajectory': JointTrajectory, '/ctag2f90_driver/command': UInt16,
@@ -35,7 +44,7 @@ COMMANDS = {
 
 
 class EpisodeBag:
-    def __init__(self, node, directory, *, servol=False):
+    def __init__(self, node, directory, *, servol=False, dagger=False):
         self.node = node
         self.lock = Lock()
         self.active = False
@@ -45,7 +54,7 @@ class EpisodeBag:
         self.result = None
         self.writer = SequentialWriter()
         self.writer.open(StorageOptions(uri=str(directory), storage_id='mcap'), ConverterOptions('', ''))
-        for topic, cls in (STREAMS | (SERVO if servol else DRIVER) | COMMANDS).items():
+        for topic, cls in (recording_streams(servol, dagger) | COMMANDS).items():
             ros_type = f"{cls.__module__.split('.')[0]}/msg/{cls.__name__}"
             self.writer.create_topic(TopicMetadata(id=0, name=topic, type=ros_type, serialization_format='cdr'))
 
@@ -90,15 +99,19 @@ def recording_path(output):
     return path
 
 
+def recording_streams(servol, dagger):
+    return STREAMS | (SERVO if servol else DRIVER) | (DAGGER if dagger else {})
+
+
 @contextmanager
-def record_episode(node, output, *, servol=False):
+def record_episode(node, output, *, servol=False, dagger=False):
     path = recording_path(output)
     partial = path.with_name(path.name + '.partial')
     path.parent.mkdir(parents=True, exist_ok=True)
-    bag = EpisodeBag(node, partial, servol=servol)
+    bag = EpisodeBag(node, partial, servol=servol, dagger=dagger)
     subscriptions = []
     try:
-        for topic, cls in (STREAMS | (SERVO if servol else DRIVER)).items():
+        for topic, cls in recording_streams(servol, dagger).items():
             def callback(data, *, name=topic):
                 bag.receive(name, data, node.get_clock().now().nanoseconds)
             qos = 10 if topic.endswith("trajectory_timing") else qos_profile_sensor_data
@@ -129,7 +142,7 @@ def record_episode(node, output, *, servol=False):
             node.destroy_subscription(sub)
     if bag.error:
         raise bag.error
-    if servol:
+    if servol and not dagger:
         if bag.result not in ('success', 'failure', 'unknown'):
             raise ValueError('Missing placement inspection result')
         if bag.result != 'success':

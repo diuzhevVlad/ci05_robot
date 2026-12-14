@@ -12,6 +12,9 @@
 namespace iimt_ros2_driver {
 constexpr double settled_speed = .005; // rad/s, from successive joint measurements
 constexpr double native_start_tolerance = .004; // Match the checked plan's start.
+constexpr double native_start_quiet_s = .04;
+constexpr double native_start_wait_s = 1.;
+constexpr double native_handoff_timeout_s = 3.;
 constexpr int native_timeout = 30;
 static_assert(sizeof(JointRad) == 48 && sizeof(ServojParam) == 68, "Vendor SDK ABI mismatch");
 
@@ -186,7 +189,8 @@ bool iimtRos2Driver::start() {
     const auto urdf = parameter<std::string>("robot_description", "");
     const auto bounds = parameter<std::vector<double>>("servol.workspace", {});
     const auto smoothing = parameter<double>("servol.velocity_smoothing_s", .016);
-    cartesian_ = std::make_unique<CartesianServo>(urdf, names_, bounds, smoothing);
+    const auto tool = parameter<std::vector<double>>("servol.tool_envelope", {});
+    cartesian_ = std::make_unique<CartesianServo>(urdf, names_, bounds, smoothing, tool);
     servo_tcp_ = create_publisher<PoseStamped>("~/servol_tcp", rclcpp::SensorDataQoS());
     servo_accepted_ = create_publisher<PoseStamped>("~/servol_accepted", 1);
     servo_targets_ = create_subscription<PoseStamped>("~/servol_target", rclcpp::QoS(1),
@@ -204,10 +208,12 @@ bool iimtRos2Driver::start() {
   movej_acceleration_ = parameter<double>("native_movej.a", 60.);
   movej_jerk_ = parameter<double>("native_movej.j", 100.);
   movej_max_span_ = parameter<double>("native_movej.max_joint_span_rad", .19);
+  movej_max_wrist_span_ = parameter<double>("native_movej.max_wrist_span_rad", .80);
   const bool enable_movel = parameter<bool>("native_movel.enabled", false);
   movel_speed_ = parameter<double>("native_movel.speed_mm_s", 200.);
   movel_acceleration_ = parameter<double>("native_movel.acceleration_mm_s2", 1000.);
-  for (const double limit : {movej_speed_, movej_acceleration_, movej_jerk_, movej_max_span_})
+  for (const double limit : {movej_speed_, movej_acceleration_, movej_jerk_,
+                             movej_max_span_, movej_max_wrist_span_})
     if (!std::isfinite(limit) || limit <= 0.)
       throw std::invalid_argument("Native MoveJ limits must be finite and positive");
   if (!std::isfinite(movel_speed_) || !std::isfinite(movel_acceleration_) ||
@@ -395,8 +401,13 @@ iimtRos2Driver::goal_requested(const rclcpp_action::GoalUUID &,
     if (mode == Execution::MoveJ) {
       if (parsed.size() != 2 || parsed.front().derivatives)
         throw std::invalid_argument("Native MoveJ requires a position-only line between two joint states");
+      const auto &start = parsed.front().position;
+      const auto &end = parsed.back().position;
+      const bool wrist_only = std::equal(start.begin(), start.end() - 1, end.begin(),
+          [](double a, double b) { return std::abs(a - b) <= 1e-8; });
+      const double span = wrist_only ? std::max(movej_max_span_, movej_max_wrist_span_) : movej_max_span_;
       for (size_t i = 0; i < names_.size(); ++i)
-        if (std::abs(parsed.back().position[i] - parsed.front().position[i]) > movej_max_span_ + 1e-8)
+        if (std::abs(end[i] - start[i]) > span + 1e-8)
           throw std::invalid_argument("Native MoveJ exceeds the configured joint span: " + names_[i]);
     }
     parse_tolerances(goal->path_tolerance, path_tolerance_);
@@ -419,6 +430,8 @@ void iimtRos2Driver::goal_accepted(const std::shared_ptr<GoalHandle> goal) {
   have_send_ = false;
   final_servo_returned_ = Time{};
   settled_samples_ = 0;
+  native_start_wait_ = Time{};
+  native_handoff_started_ = native_status_poll_after_ = Time{};
   native_path_.clear();
   try {
     points_ = parse_trajectory(*goal->get_goal());
@@ -956,23 +969,36 @@ bool iimtRos2Driver::native_busy() const {
   return native_call_.valid() || movel_preflight_.valid();
 }
 
-void iimtRos2Driver::prepare_native_mode() {
+bool iimtRos2Driver::prepare_native_mode(Time current) {
   if (mock_ || native_session_)
-    return;
+    return true;
+  if (current < native_status_poll_after_)
+    return false;
   RobotStatus status{};
   if (!API_GetRobotStatus(control_handle_, status))
     throw std::runtime_error("Cannot read controller mode before native motion");
-  if (status == ROBOT_AUTORUN) {
-    // Both native commands faulted in the automatic state left by ServoJ.
-    // An idle Stop returns this controller to standby before entering native motion.
-    if (!API_Stop(control_handle_) || !API_ClearUnfinishedTrajectory(control_handle_) ||
-        !API_GetRobotStatus(control_handle_, status))
-      throw std::runtime_error("Cannot return idle controller to standby after streamed motion");
+  if (status == ROBOT_STANDBY) {
+    native_session_ = true;
+    return true;
   }
-  if (status != ROBOT_STANDBY)
+  if (status != ROBOT_AUTORUN && status != ROBOT_STOP)
     throw std::runtime_error("Native motion requires standby after a mode handoff, status=" +
                              std::to_string(status));
-  native_session_ = true;
+
+  if (native_handoff_started_ == Time{}) {
+    // ServoJ can leave the controller in AUTORUN. Issue the idle handoff once.
+    if (status == ROBOT_AUTORUN &&
+        (!API_Stop(control_handle_) || !API_ClearUnfinishedTrajectory(control_handle_)))
+      throw std::runtime_error("Cannot return idle controller to standby after streamed motion");
+    native_handoff_started_ = Clock::now();
+  } else if (seconds(current, native_handoff_started_) >= native_handoff_timeout_s) {
+    throw std::runtime_error("Controller did not reach standby within 3 s after handoff, status=" +
+                             std::to_string(status));
+  }
+
+  // Stop/Clear can return while the controller still reports STOP.
+  native_status_poll_after_ = Clock::now() + std::chrono::milliseconds(50);
+  return false;
 }
 
 void iimtRos2Driver::execute_native(Time current, bool new_state) {
@@ -984,16 +1010,46 @@ void iimtRos2Driver::execute_native(Time current, bool new_state) {
   const auto &start = points_.front().position;
   const auto &target = points_.back().position;
   if (!have_send_) {
+    if (mock_)
+      new_state = read_state();
     for (size_t i = 0; i < start.size(); ++i) {
-      if (std::abs(start[i] - actual_[i]) > native_start_tolerance ||
-          std::abs(velocity_[i]) > settled_speed) {
-        finish(Action::Result::INVALID_GOAL, "Native motion start no longer matches stationary feedback: " +
+      if (std::abs(start[i] - actual_[i]) > native_start_tolerance) {
+        finish(Action::Result::INVALID_GOAL, "Native motion start position changed: " +
                joint_context(i, start[i], native_start_tolerance));
         return;
       }
     }
+
+    // A single differentiated feedback sample can spike after a completed move.
+    // Wait with no command in flight, then require a fresh quiet window before dispatch.
+    const auto fastest = std::max_element(velocity_.begin(), velocity_.end(),
+        [](double a, double b) { return std::abs(a) < std::abs(b); });
+    const bool stationary = std::abs(*fastest) <= settled_speed;
+    if (!stationary) {
+      settled_samples_ = 0;
+    } else if (new_state && settled_samples_++ == 0) {
+      settled_since_ = state_time_;
+    }
+    const bool quiet = stationary && settled_samples_ >= 3 &&
+                       seconds(state_time_, settled_since_) >= native_start_quiet_s;
+    if (!quiet) {
+      if (native_start_wait_ == Time{}) {
+        native_start_wait_ = current;
+        RCLCPP_DEBUG(get_logger(), "Waiting for stationary feedback before native motion");
+      }
+      if (seconds(current, native_start_wait_) >= native_start_wait_s) {
+        const auto axis = static_cast<size_t>(fastest - velocity_.begin());
+        finish(Action::Result::INVALID_GOAL, "Native motion start did not settle: " +
+               joint_context(axis, start[axis], native_start_tolerance) +
+               " velocity_rad_s=" + std::to_string(*fastest) +
+               " velocity_tolerance_rad_s=" + std::to_string(settled_speed));
+      }
+      return;
+    }
+    native_start_wait_ = Time{};
     try {
-      prepare_native_mode();
+      if (!prepare_native_mode(current))
+        return;
       // The command SDK handle is exclusive until its worker returns.
       // Stop/Clear and the feedback reader keep their respective handles.
       if (mode_ == Execution::MoveL) {
@@ -1047,6 +1103,7 @@ void iimtRos2Driver::execute_native(Time current, bool new_state) {
       return;
     }
     motion_sent_ = true;
+    settled_samples_ = 0;
     start_time_ = send_time_ = Clock::now();
     goal_stamp_ = now();
     last_command_ = target;
@@ -1174,6 +1231,7 @@ void iimtRos2Driver::warn_timing(const char *stage, double duration, uint64_t &c
 void iimtRos2Driver::end_servo() {
   stop_motion();
   servo_active_ = false;
+  servo_braking_since_ = Time{};
   have_send_ = false;
   servo_velocity_.fill(0.);
 }
@@ -1200,11 +1258,12 @@ void iimtRos2Driver::receive_servo_target(const PoseStamped &msg) {
     }
     servo_received_ = Clock::now();
     // A hold refreshes the watchdog without restarting the last interpolation.
-    if (!servo_active_ || !KDL::Equal(goal, servo_target_, 1e-9)) {
+    if (!servo_active_ || servo_braking_since_ != Time{} || !KDL::Equal(goal, servo_target_, 1e-9)) {
       servo_start_ = cartesian_->pose(have_send_ ? last_command_ : actual_);
       servo_target_ = goal;
       servo_reference_start_ = servo_received_;
     }
+    servo_braking_since_ = Time{};
     servo_stamp_ns_ = stamp.nanoseconds();
     servo_active_ = true;
     servo_accepted_->publish(msg);
@@ -1218,25 +1277,40 @@ void iimtRos2Driver::receive_servo_target(const PoseStamped &msg) {
 void iimtRos2Driver::tick_servo(Time current) {
   const double age = (now().nanoseconds() - servo_stamp_ns_) * 1e-9;
   const double since_receipt = seconds(current, servo_received_);
-  if (age < 0. || age > .2 || since_receipt > .2) {
-    // A settled endpoint can go idle just like a completed joint trajectory.
-    // Movement, unobserved motion, queued motion or a clock rollback still requires Stop/Clear.
-    const bool settled = age >= 0. && have_send_ && servo_quiet_since_ != Time{} &&
-        seconds(current, state_time_) <= std::min(.05, state_timeout_) &&
-        seconds(state_time_, servo_quiet_since_) >= .1 &&
-        servo_history_.all_near(actual_, std::min(.0005, goal_tolerance_)) &&
-        std::all_of(servo_velocity_.begin(), servo_velocity_.end(),
-                    [](double v) { return std::abs(v) <= settled_speed; });
-    if (settled) {
+  const bool expired = age < 0. || age > .2 || since_receipt > .2;
+  if (expired) {
+    const bool fresh = seconds(current, state_time_) <= std::min(.05, state_timeout_) &&
+        state_read_duration_ <= std::min(.05, state_timeout_);
+    const double tolerance = std::min(.0005, goal_tolerance_);
+    const bool holding = have_send_ && servo_history_.endpoint_near(actual_, tolerance) &&
+        std::all_of(servo_velocity_.begin(), servo_velocity_.end(), [](double v) { return v == 0.; });
+    const bool quiet = servo_quiet_since_ != Time{};
+    const bool settled = age >= 0. && fresh && holding && quiet &&
+        seconds(state_time_, servo_quiet_since_) >= .1 && servo_history_.all_near(actual_, tolerance);
+    if (settled || (age >= 0. && !motion_sent_)) {
       motion_sent_ = false;
-      RCLCPP_INFO(get_logger(), "ServoL watchdog: measured endpoint settled, stream idle");
-    } else {
-      RCLCPP_WARN(get_logger(),
-                  "ServoL command watchdog: decision age %.1f ms, time since accepted target %.1f ms "
-                  "(limit 200 ms); requesting Stop/Clear", age * 1000., since_receipt * 1000.);
+      RCLCPP_INFO(get_logger(), "ServoL watchdog: stream idle");
+      end_servo();
+      return;
     }
-    end_servo();
-    return;
+    const bool first = servo_braking_since_ == Time{};
+    const double braking_time = first ? 0. : seconds(current, servo_braking_since_);
+    // Repeated fixed setpoints let the one-second command history drain while
+    // fresh feedback stays at the endpoint. Keep the shorter deadline for motion.
+    const bool can_wait_at_hold = holding && quiet && braking_time < 1.6;
+    if (age < 0. || !fresh || !have_send_ || (braking_time >= .5 && !can_wait_at_hold)) {
+      RCLCPP_WARN(get_logger(),
+                  "ServoL watchdog could not confirm a settled stop after %.0f ms "
+                  "(fresh=%d, at fixed hold=%d, quiet feedback=%d); requesting Stop/Clear",
+                  braking_time * 1000., fresh, holding, quiet);
+      end_servo();
+      return;
+    }
+    if (first) {
+      servo_braking_since_ = current;
+      cartesian_->reset_velocity_filter();
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "ServoL command watchdog: braking on fresh joint feedback");
+    }
   }
   try {
     if (seconds(current, state_time_) > state_timeout_ || state_read_duration_ > state_timeout_)
@@ -1245,12 +1319,23 @@ void iimtRos2Driver::tick_servo(Time current) {
     const double dt = have_send_ ? std::min(period_, seconds(current, send_time_)) : period_;
     if (dt <= 0.)
       throw std::runtime_error("Invalid ServoL dispatch interval");
-    const Point next = cartesian_->step(ref, actual_, servo_velocity_, servo_start_, servo_target_,
+    const auto next = expired
+        ? cartesian_->brake(ref, actual_, servo_velocity_, max_acceleration_, dt, servo_max_joint_lead_)
+        : cartesian_->step(ref, actual_, servo_velocity_, servo_start_, servo_target_,
                                         seconds(current, servo_reference_start_),
                                         max_velocity_, max_acceleration_, dt, servo_max_joint_lead_);
-    if (send_command(next, current)) {
+    if (!next) {
+      if (expired)
+        RCLCPP_WARN(get_logger(), "ServoL watchdog could not send a checked braking step; requesting Stop/Clear");
+      else
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                             "ServoL paused for table clearance: no safe step within joint acceleration limits");
+      end_servo();
+      return;
+    }
+    if (send_command(*next, current)) {
       servo_history_.record(send_time_, last_command_);
-      servo_velocity_ = next.velocity;
+      servo_velocity_ = next->velocity;
     }
   } catch (const std::exception &error) {
     fail(error.what());
