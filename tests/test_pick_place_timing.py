@@ -13,6 +13,7 @@ from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from moveit_msgs.msg import RobotState
 
 from ci05_pick_place.detection import CUBE
+from ci05_pick_place.motion_limits import REDUCED_JOINT_SPEED, REDUCED_TCP_SPEED
 from ci05_pick_place.views import view_coverage
 from ci05_pick_place.reset import reset
 from ci05_pick_place.node import (
@@ -64,6 +65,29 @@ class NativeMoveJPathTest(unittest.TestCase):
             self.assertEqual(len(goal.trajectory.points[-1].velocities), 6 if bag else 0)
         node.movej.send_goal_async.assert_called_once()
         node.arm.send_goal_async.assert_called_once()
+
+    def test_checked_timed_turn_retains_bounds_and_uses_streamed_action(self):
+        node = Mock(bag=None, native_only=True, timed_turns=True)
+        node.planner.native_movej_span.return_value = .19
+        node.get_clock.return_value.now.return_value.nanoseconds = 0
+        path = np.array([np.zeros(6), [.10, .02, 0., 0., 0., 0.]])
+        times = np.array([0., 3.])
+        zeros = np.zeros_like(path)
+        result = Mock(status=4, result=FollowJointTrajectory.Result())
+        with patch('ci05_pick_place.node.resolve', side_effect=[Mock(accepted=True), result]):
+            PickPlace.send_trajectory(node, path, times, zeros, zeros, native_movej=True)
+        node.arm.send_goal_async.assert_called_once()
+        node.movej.send_goal_async.assert_not_called()
+        node.movel.send_goal_async.assert_not_called()
+        self.assertEqual(node.arm.send_goal_async.call_args.args[0].trajectory.points[-1].time_from_start.sec, 3)
+        with self.assertRaisesRegex(ValueError, 'checked native joint line'):
+            PickPlace.send_trajectory(node, path * 3, times, zeros, zeros, native_movej=True)
+        node.planner.continuous_turns = True
+        with self.assertRaisesRegex(ValueError, 'between knots'):
+            PickPlace.send_trajectory(node, path * 3, times, zeros, zeros, native_movej=True)
+        node.timed_turns = False
+        with self.assertRaisesRegex(ValueError, 'checked native joint line'):
+            PickPlace.send_trajectory(node, path * 3, times, zeros, zeros, native_movej=True)
 
     def test_driver_fault_explains_goal_rejection(self):
         path = np.array([np.zeros(6), [.3, .2, -.1, 0., 0., 0.]])
@@ -232,6 +256,45 @@ class TcpSpeedTest(unittest.TestCase):
         model = assemble(src / 'ci05_description', src / 'ctag2f90_description', mount)
         self.description = ET.tostring(model)
         self.planner = Planner(self.description)
+
+    def test_continuous_turn_preserves_joint_line_and_reduced_limits(self):
+        q = np.array([2.64, -.88, .91, -1.60, -1.57, -.13])
+        center = self.planner.frames(q)[0]['gripper_tcp'][:2, 3]
+        with TemporaryDirectory() as tmp:
+            file = Path(tmp) / 'workspace.json'
+            file.write_text(json.dumps(dict(center=center.tolist(), yaw=0.)))
+            planner = PilzPlanner(self.description, Mock(), file)
+        planner.movej_max_span, planner.movej_max_wrist_span = .19, .80
+        planner.execution_limits = np.full(6, 2.5), np.array([1.875, 2.5, 3.75, 3.125, 3.75, 3.75])
+        planner.validate_motion = Mock()
+        target = q + [0., 0., 0., 0., .04, .72]
+        split = planner.native_joint_line(q, target, -1., 1.)
+        self.assertEqual(len(split), 4)
+        old_duration = sum(planner.execution_timing(m, reduced_speed=True)[1][-1] for m in split)
+        planner.validate_motion.reset_mock()
+        planner.continuous_turns = True
+        turn, = planner.native_joint_line(q, target, -1., 1.)
+        planner.validate_motion.assert_called_once()
+        path, times, v, a = planner.execution_timing(turn, reduced_speed=True)
+        self.assertLess(times[-1], old_duration)
+        self.assertTrue(is_movej_path(path, times, v, a, max_span=np.pi/2))
+        self.assertLessEqual(np.max(abs(np.diff(path, axis=0))), .19)
+        np.testing.assert_allclose(path[[0, -1]], [q, target])
+        curve = BPoly.from_derivatives(times, np.stack((path, v, a), axis=1))
+        self.assertLessEqual(np.max(abs(curve.derivative().c)), REDUCED_JOINT_SPEED)
+        self.assertLessEqual(planner.tcp_speed_bound(curve, 1.), REDUCED_TCP_SPEED)
+        self.assertLessEqual(np.max(abs(curve.derivative(2).c) / planner.execution_limits[1]), .25)
+        node = Mock(bag=None, native_only=True, timed_turns=True, planner=planner)
+        node.get_clock.return_value.now.return_value.nanoseconds = 0
+        handle = Mock(accepted=True)
+        handle.get_result_async.return_value.done.return_value = True
+        result = Mock(status=4, result=FollowJointTrajectory.Result())
+        with patch('ci05_pick_place.node.resolve', side_effect=[handle, result]):
+            PickPlace.send_trajectory(node, path, times, v, a, stop_when=node.holding, native_movej=True)
+        node.retreat.send_goal_async.assert_called_once()
+        node.movej.send_goal_async.assert_not_called()
+        with self.assertRaisesRegex(ValueError, '90 degrees'):
+            planner.native_joint_line(q, q + [0., 0., 0., 0., 0., 1.6], -1., 1.)
 
     def test_table_footprint_rejects_long_base_rotation_with_valid_endpoints(self):
         calibration = dict(center=[.35266, -.39694], yaw=-2.16574, table_plane=dict(origin_xy=[0., 0.], z_m=.01058, slope_xy=[0., 0.]))

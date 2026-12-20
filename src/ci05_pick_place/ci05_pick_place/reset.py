@@ -22,6 +22,10 @@ FAR_EDGE_MARGIN = .05
 MAX_RESET_DISTANCE = .30  # displacement in the table plane (m)
 
 
+class NoResetPose(ValueError):
+    """No sample met the reset geometry constraints."""
+
+
 def reset_bounds(workspace):
     center, half, _, axes = table_bounds(workspace)
     near, _ = base_edge_retreat(center, center, half, axes)
@@ -31,17 +35,37 @@ def reset_bounds(workspace):
     return center, low, high, axes
 
 
-def sample_reset_pose(rng, cube, workspace):
+def sample_reset_pose(rng, cube, workspace, *, avoid=None, near=None):
     center, low, high, axes = reset_bounds(workspace)
     current = axes @ (cube[:2] - center)
     lo = np.maximum(low, current - MAX_RESET_DISTANCE)
     hi = np.minimum(high, current + MAX_RESET_DISTANCE)
+    if near is not None:
+        anchor = axes @ (np.asarray(near) - center)
+        lo = np.maximum(lo, anchor - .020)
+        hi = np.minimum(hi, anchor + .020)
     if np.all(lo < hi):
         for _ in range(512):
             xy = rng.uniform(lo, hi)
             if .15 <= np.linalg.norm(xy - current) <= MAX_RESET_DISTANCE:
-                return center + axes.T @ xy
-    raise ValueError('No reset pose inside the workspace')
+                point = center + axes.T @ xy
+                if avoid is None or np.linalg.norm(point-avoid) >= .12:
+                    return point
+    raise NoResetPose('No reset pose inside the workspace')
+
+
+def choose_reset_pose(rng, cube, workspace, avoid, near, alternatives):
+    # Try only the supplied regions, before planning the grasp or moving the cube.
+    for anchor in (near, *alternatives):
+        try:
+            return sample_reset_pose(rng, cube, workspace, avoid=avoid, near=anchor), anchor
+        except NoResetPose:
+            if anchor is None:
+                raise
+            distance = np.linalg.norm(cube[:2] - anchor)
+            print(f'No valid reset near {anchor} ({distance*1000:.0f} mm from cube)', flush=True)
+    raise NoResetPose(f'No supplied reset region fits the cube at {cube[:2].round(3)} '
+                      'with 150–300 mm travel, table margins and target clearance')
 
 
 def reset_view(node, tcp, table, xy):
@@ -55,7 +79,7 @@ def reset_view(node, tcp, table, xy):
     return camera_center - tcp[:3, :3] @ mount[:3, 3]
 
 
-def reset(node, next_start=False):
+def reset(node, next_start=False, *, avoid=None, near=None, refine=False, alternatives=()):
     planner = node.planner
     workspace = planner.workspace
     table = Surface.from_workspace(workspace)
@@ -84,6 +108,13 @@ def reset(node, next_start=False):
         pose, xy = wait(observe, 4., 'Waiting for cube pose or coarse center')
     except WaitTimeout as error:
         raise MissingSurveyDetection('Reset could not see a cube pose or coarse center') from error
+    if pose is not None and refine and table.distance(tcp[:3, 3]) > .30:
+        # A visible top in an overview still benefits from the standard close
+        # survey before wrist alignment. Avoid turning at full extension.
+        point, _ = node.pose(pose, 'cube')
+        if not on_table(point):
+            raise MissingSurveyDetection('Overview cube pose is outside the tabletop')
+        pose, xy = None, point[:2]
     if pose is not None:
         cube, yaw = node.pose(pose, 'cube')
     else:
@@ -104,7 +135,9 @@ def reset(node, next_start=False):
     clearance = node.jaw_clearance(q, opening, CUBE_GRASP_TARGET, table, tool_pose=pick)
     pick[2, 3] += max(0., JAW_CLEARANCE + .001 - clearance)
     rng = np.random.default_rng()
-    xy = sample_reset_pose(rng, cube, workspace)
+    xy, selected = choose_reset_pose(rng, cube, workspace, avoid, near, alternatives)
+    if selected is not None:
+        print(f'Resetting near {selected} at {xy.round(3)}', flush=True)
     turn = np.deg2rad(rng.uniform(-45., 45.))
     target = np.r_[xy, table.height(xy)]
 
@@ -164,6 +197,7 @@ def reset(node, next_start=False):
     update_scene(planner.client, table_box(*planner.table_center, table, planner.table_yaw), planner.objects)
     if next_start:
         random_start(node)
+    return selected
 
 
 def main():

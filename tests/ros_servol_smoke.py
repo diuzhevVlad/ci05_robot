@@ -96,7 +96,7 @@ def check_keyboard(node, measured, approved, sets):
         keyboard_node.destroy_node()
 
 
-def main(with_octo=False):
+def main():
     seed = [-.3, -1.3, 1.3, -1.2, -1.4, .2]
     model = installed_model(None)[0]
     tcp = Planner(ET.tostring(model)).frames(seed)[0]['gripper_tcp']
@@ -219,10 +219,10 @@ def main(with_octo=False):
             assert all(frame.pose == last_target for frame in approved[before_holds:]), 'A hold moved the target'
             spin(.3)
             node.destroy_publisher(pub)
+            if os.environ.get('CI05_TEST_EVAL'):
+                from ros_eval_smolvla import check_eval
+                check_eval(temp)
             check_keyboard(node, measured, approved, sets)
-            if with_octo:
-                from provider_replay import check_provider
-                check_provider(node, spin, sets, approved)
             print(f'PASS: clamped XY/Z, {final_count} ServoJ setpoints, watchdog, reference continuity')
         except BaseException:
             log.seek(0)
@@ -241,7 +241,4 @@ def main(with_octo=False):
 
 
 if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--octo', action='store_true', help='Also replay wrist RGB through the local Octo checkpoint')
-    main(parser.parse_args().octo)
+    main()

@@ -59,6 +59,14 @@ class ServoSafetyTest(unittest.TestCase):
         self.assertEqual(target.pose, node.accepted.pose)
         self.assertEqual(target.header.stamp, request.header.stamp)
 
+    def test_table_correction_uses_accepted_origin_and_excludes_lead_limit(self):
+        point, _, raised = self.guard.project(pose(z=.04), pose(z=-.01), pose(z=.006))
+        self.assertAlmostEqual(point[2], .005)
+        self.assertAlmostEqual(raised, .009)
+        point, _, raised = self.guard.project(pose(z=.1), pose(z=-.2))
+        self.assertAlmostEqual(point[2], .028)
+        self.assertEqual(raised, 0.)
+
     def test_lead_is_bounded_relative_to_measured_tcp(self):
         measured = pose()
         point, quat = self.guard.target(measured, pose(x=.01, z=0., yaw=.05), pose(x=.070, yaw=.09))

@@ -9,6 +9,13 @@ __pycache__/
 .pixi/
 /recordings/
 /recordings_dagger/
+/evaluations_smolvla/
 /recordings_servol/
 /exports_servol/
 /training/
+/dagger_local_*/
+/near_collection_*/
+/weights
+/smolvla_ci05/.venv
+/smolvla_ci05/.hf-cache
+/smolvla_ci05/runs/

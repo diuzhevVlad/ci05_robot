@@ -29,7 +29,9 @@ def run_case(config, name, increment, *, blocked=False):
     if name == 'excess_lead':
         env['IIMT_TEST_FEEDBACK_JUMP'] = '1'
     if name == 'following':
-        env['IIMT_TEST_STOP_FAIL'] = '1'
+        trigger = config.parent / 'unsettled'
+        env.update(IIMT_TEST_STOP_FAIL='1', IIMT_TEST_NATIVE_UNSETTLED='1',
+                   IIMT_TEST_SETTLING_TRIGGER=str(trigger))
     node = rclpy.create_node('test_' + name)
     feedback, commands, statuses, poses = [], [], [], []
     root = '/' + name + '/iimt_ros2_driver/'
@@ -92,8 +94,7 @@ def run_case(config, name, increment, *, blocked=False):
                 else:
                     assert peak_lead > .05, 'Delayed fixture did not exercise the lead budget'
             if name == 'following':
-                # Fault injection: Stop always fails. A verified stationary pause must
-                # be resumable, whereas dropping the stream with queued motion must latch.
+                # A verified stationary pause can resume without SDK Stop.
                 for _ in range(8):
                     target.header.stamp = node.get_clock().now().to_msg()
                     pub.publish(target)
@@ -107,8 +108,14 @@ def run_case(config, name, increment, *, blocked=False):
                 q.x, q.y, q.z, q.w = initial.as_quat().tolist()
                 target.header.stamp = node.get_clock().now().to_msg()
                 pub.publish(target)
-                pump(.5)
+                pump(.15)
                 assert len(commands) > count, 'Fresh target did not resume after stationary timeout'
+                # Queued commands alone can settle under checked braking. Keep
+                # feedback moving so the watchdog must request Stop/Clear.
+                trigger.touch()
+                deadline = time.monotonic() + 2.5
+                while ord(statuses[-1].status[0].level) < 2 and time.monotonic() < deadline:
+                    pump(.05)
                 error = statuses[-1].status[0]
                 assert ord(error.level) == 2 and 'Stop=false Clear=true' in error.message, error.message
                 print('PASS: stationary watchdog resumes; moving watchdog retains failed stop')

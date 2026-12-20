@@ -144,6 +144,7 @@ class PilzPlanner(Planner):
         self.objects = []
         self.prefer_linear = False
         self.native_only = False
+        self.continuous_turns = False
         self.controller_kinematics = None
 
     def load_execution_limits(self):
@@ -314,8 +315,18 @@ class PilzPlanner(Planner):
     def native_joint_line(self, q, target, table, opening):
         span = np.max(abs(target - q))
         limit = self.native_movej_span(q, target)
-        if limit <= 0.:
+        if not np.isfinite(limit) or limit <= 0.:
             raise ValueError('Invalid native MoveJ span')
+        if self.continuous_turns and span > 0.:
+            if span > np.pi / 2:
+                raise ValueError('Continuous turn exceeds 90 degrees')
+            # One rest-to-rest quintic along the same joint line. Peak normalized
+            # slope is 1.875. Extra knots tighten the Bernstein speed bounds.
+            t = np.linspace(0., 1., max(16, math.ceil(2 * span / limit)) + 1)
+            progress = t**3 * (10. - 15. * t + 6. * t**2)
+            path = q + progress[:, None] * (target - q)
+            return (NativeJointMotion(*self.cartesian_trajectory(
+                path, JOINT_SPEED, TCP_SPEED, table, opening, t)),)
         stops = np.linspace(q, target, int(np.ceil(span / limit)) + 1)
         return tuple(NativeJointMotion(*self.cartesian_trajectory(
             np.array([before, after]), JOINT_SPEED, TCP_SPEED, table, opening, np.array([0., 1.])))

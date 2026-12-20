@@ -136,7 +136,16 @@ def find_cube(bgr, depth_mm, k, distortion, rotation, translation, surface=None)
         # lit face can also be fitted directly from the whole red region.
         best = None
         best_error = CUBE * .20
-        for face in (mask & np.uint8(value > cutoff) * 255, mask):
+        # With high ZED exposure the red channel can saturate on both faces.
+        # R + (G - B) retains the warm top's contrast against the shaded side
+        # even on white paper. Apply the same red, metric size and depth checks.
+        b, g, r = cv2.split(bgr[y:y+h, x:x+w].astype(np.float32))
+        warm = cv2.normalize(r + g - b, None, 0, 255, cv2.NORM_MINMAX, cv2.CV_8U)
+        warm_cut, _ = cv2.threshold(warm[mask != 0], 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        for index, face in enumerate((mask & np.uint8(value > cutoff) * 255, mask,
+                                      mask & np.uint8(warm > warm_cut) * 255)):
+            if index == 2 and best is not None:
+                break
             parts, _ = cv2.findContours(face, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             if not parts:
                 continue

@@ -41,19 +41,20 @@ def view_issue(frames, mount, intrinsics, geometry, workspace, table, paper):
     return None
 
 
-def random_start(node):
+def random_start(node, *, return_joints=None, optional_target=False):
     planner = node.planner
     workspace = planner.workspace
     table = Surface.from_workspace(workspace)
     q, opening = node.joints(), node.opening()
     mount, intrinsics = camera_model(node)
     paper = None
-    target = node.fresh('/ci05_vision/target')
+    target = None if optional_target else node.fresh('/ci05_vision/target')
     if target is not None:
         xyz, yaw = node.pose(target, 'target')
         paper = xyz + square_patch(np.zeros(3), PAPER_SIDE / 2) @ table.axes(yaw).T
 
-    goal = overview_pose(workspace, table, mount, np.random.default_rng())
+    goal = (overview_pose(workspace, table, mount, np.random.default_rng()) if return_joints is None
+            else planner.frames(return_joints, opening)[0]['gripper_tcp'])
     current = planner.frames(q, opening)[0]['gripper_tcp']
     approach = goal[:3, 3].copy()
     # Keep a nearly vertical wrist away from full extension before pitching the camera.
@@ -64,7 +65,8 @@ def random_start(node):
         # The controller's coupled translation and tilt can leave the checked MoveL path.
         motion = planner.line(q, approach, current[:3, :3], table, opening)
         arrival = motion[0][-1]
-        target = planner.endpoint_ik(arrival, goal[:3, 3], goal[:3, :3], opening)
+        target = (planner.endpoint_ik(arrival, goal[:3, 3], goal[:3, :3], opening)
+                  if return_joints is None else return_joints)
         span = np.max(np.abs(target - arrival))
         if span > np.pi / 2:
             raise ValueError('No short joint-space move into the starting view')
@@ -76,9 +78,10 @@ def random_start(node):
         raise StartPlanRejected(f'Starting view would put joint6 at {np.rad2deg(end[-1]):+.1f}°')
     frames = planner.frames(end, opening)[0]
     issue = view_issue(frames, mount, intrinsics, planner.geometry, workspace, table, paper)
-    if issue:
+    if issue and return_joints is None:
         raise StartPlanRejected(issue)
-    node.move('Start', motion, *turns, table=table, opening=opening)
+    return node.move('Start' if return_joints is None else 'Return to trial start',
+                     motion, *turns, table=table, opening=opening)
 
 
 def main():

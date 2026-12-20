@@ -10,6 +10,19 @@ from ci05_pick_place.table_camera import depth_millimetres
 
 
 class TabletopTest(unittest.TestCase):
+    def test_saturated_cube_on_paper_with_shaded_side(self):
+        image = np.full((100, 100, 3), 245, np.uint8)
+        image[30:71, 30:71] = (33, 82, 255)
+        image[71:85, 30:71] = (50, 77, 255)
+        depth = np.full((100, 100), 540., np.float32)
+        depth[30:71, 30:71] = 500.
+        k = np.array([[500., 0., 50.], [0., 500., 50.], [0., 0., 1.]])
+        args = k, np.zeros(5), np.diag([1., -1., -1.]), np.array([0., 0., .54])
+        center, _ = find_cube(image, depth, *args)
+        np.testing.assert_allclose(center, [0., 0., .02], atol=.001)
+        depth[:] = 540.
+        self.assertIsNone(find_cube(image, depth, *args))
+
     def test_metric_zed_depth_and_missing_pixels(self):
         bridge = CvBridge()
         meters = np.array([[.625, np.nan, np.inf, -np.inf, 0., -.2]], np.float32)

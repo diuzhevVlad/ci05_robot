@@ -12,7 +12,8 @@ class CartesianServo {
 public:
   using Joints = trajectory::Joints;
   CartesianServo(const std::string &urdf, const std::vector<std::string> &names,
-                 const std::vector<double> &workspace, double velocity_smoothing_s = .016,
+                 const std::vector<double> &workspace, double wrist_min, double wrist_max,
+                 double velocity_smoothing_s = .016,
                  const std::vector<double> &tool_envelope = {});
   void reset_velocity_filter();
   KDL::Frame target(const geometry_msgs::msg::Pose &pose) const;
@@ -30,6 +31,7 @@ private:
   KDL::ChainJntToJacSolver jac_solver_;
   std::vector<double> table_;
   std::vector<KDL::Vector> tool_;
+  double wrist_min_, wrist_max_;
   double velocity_smoothing_s_;
   Joints velocity_input_{}, velocity_filtered_{};
   double reach_ = 0.;

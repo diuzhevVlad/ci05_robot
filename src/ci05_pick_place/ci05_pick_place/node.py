@@ -131,6 +131,7 @@ class PickPlace(Node):
         super().__init__(name)
         self.assume_yes = assume_yes
         self.native_only = False
+        self.timed_turns = False
         self.bag = None
         self.latest = {}
         self.subscribe(String, '/robot_description', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -283,7 +284,8 @@ class PickPlace(Node):
                 path, times = segment
                 q, t, v, a = self.planner.cartesian_trajectory(
                     path, JOINT_SPEED, TCP_SPEED, table, opening, times)
-            q, t, v, a = self.planner.execution_timing((q, t, v, a), reduced_speed=reduced_speed)
+            timed_turn = isinstance(segment, NativeJointMotion) and self.timed_turns is True
+            q, t, v, a = self.planner.execution_timing((q, t, v, a), reduced_speed=reduced_speed or timed_turn)
             motions.append((q, t, v, a))
             first = 1 if segments else 0
             segments.append((q[first:], elapsed + t[first:], v[first:], a[first:]))
@@ -327,12 +329,18 @@ class PickPlace(Node):
                     stop_when()
                 return self.get_clock().now().nanoseconds * 1e-9
             if native_movej:
-                # The controller retimes this checked joint line itself. Short turns
-                # use the same path check as any other native joint goal.
+                limit = self.planner.native_movej_span(path[0], path[-1])
+                if self.timed_turns is True and self.planner.continuous_turns is True:
+                    # Only the streamed action can follow a multi-span turn.
+                    # Bound each knot interval and check the entire interpolant below.
+                    if not np.max(abs(np.diff(path, axis=0))) <= limit + 1e-8:
+                        raise ValueError('Continuous turn exceeds the joint span between knots')
+                    limit = np.pi / 2
                 if not is_movej_path(path, times, velocities, accelerations,
-                                     max_span=self.planner.native_movej_span(path[0], path[-1]), min_span=.001):
+                                     max_span=limit, min_span=.001):
                     raise ValueError('Planned tool turn is not a checked native joint line')
-                client = self.movej
+                if self.timed_turns is not True:
+                    client = self.movej
             else:
                 client = self.movel
         elif self.bag is None:

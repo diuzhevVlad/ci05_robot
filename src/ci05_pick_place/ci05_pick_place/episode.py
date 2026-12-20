@@ -26,14 +26,18 @@ class UnreachableDestination(ValueError):
     pass
 
 
+def placement_inside(center, angle, paper_center, paper_yaw):
+    local = rotation([0, 0, -paper_yaw]) @ (center - paper_center)
+    half_extent = CUBE / 2 * (abs(math.cos(angle-paper_yaw)) + abs(math.sin(angle-paper_yaw)))
+    inside = max(abs(local[:2])) + half_extent <= TARGET / 2
+    return inside and abs(local[2] - CUBE / 2) <= .01
+
+
 def placement_result(node, arrived, *, on_wait=None):
     try:
         center, angle = node.settled_pose('cube', arrived, on_wait=on_wait)
         paper_center, paper_yaw = node.settled_pose('target', arrived, on_wait=on_wait)
-        local = rotation([0, 0, -paper_yaw]) @ (center - paper_center)
-        half_extent = CUBE / 2 * (abs(math.cos(angle-paper_yaw)) + abs(math.sin(angle-paper_yaw)))
-        inside = max(abs(local[:2])) + half_extent <= TARGET / 2
-        return 'success' if inside and abs(local[2] - CUBE / 2) <= .01 else 'failure'
+        return 'success' if placement_inside(center, angle, paper_center, paper_yaw) else 'failure'
     except WaitTimeout:
         return 'unknown'
 

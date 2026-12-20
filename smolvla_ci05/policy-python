@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -eu
+project="$(cd "$(dirname "$0")" && pwd)"
+unset LD_LIBRARY_PATH PYTHONHOME PYTHONNOUSERSITE PYTHONPATH
+export OMP_NUM_THREADS=2
+if [[ -z "${HF_HOME:-}" && -d "$project/.hf-cache" ]]; then
+    export HF_HOME="$project/.hf-cache"
+fi
+exec "${SMOLVLA_PYTHON:-$project/.venv/bin/python}" "$@"

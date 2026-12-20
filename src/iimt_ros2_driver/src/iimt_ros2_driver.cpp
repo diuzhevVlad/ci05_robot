@@ -128,9 +128,9 @@ void iimtRos2Driver::configure() {
                                 ", gain=" + std::to_string(servo_.gain) +
                                 "; all must be finite, a/v > 0, lookahead_time/gain >= 0");
   minimum_ = joint_parameter("limits.min_position",
-                             {-6.2832, -2.6167, -2.8783, -3.0528, -3.0528, -1.5707963267948966});
+                             {-6.2832, -2.6167, -2.8783, -3.0528, -3.0528, -1.6580627893946132});
   maximum_ =
-      joint_parameter("limits.max_position", {6.2832, 2.6167, 2.8783, 3.0528, 3.0528, 1.5707963267948966});
+      joint_parameter("limits.max_position", {6.2832, 2.6167, 2.8783, 3.0528, 3.0528, 1.6580627893946132});
   max_velocity_ = joint_parameter("limits.max_velocity", {1, 1, 1, 1, 1, 1}, true);
   max_acceleration_ = joint_parameter("limits.max_acceleration", {1.875, 2, 2, 2, 2, 2}, true);
   max_step_ = joint_parameter("limits.max_step", {.02, .02, .02, .02, .02, .02}, true);
@@ -190,7 +190,7 @@ bool iimtRos2Driver::start() {
     const auto bounds = parameter<std::vector<double>>("servol.workspace", {});
     const auto smoothing = parameter<double>("servol.velocity_smoothing_s", .016);
     const auto tool = parameter<std::vector<double>>("servol.tool_envelope", {});
-    cartesian_ = std::make_unique<CartesianServo>(urdf, names_, bounds, smoothing, tool);
+    cartesian_ = std::make_unique<CartesianServo>(urdf, names_, bounds, minimum_[5], maximum_[5], smoothing, tool);
     servo_tcp_ = create_publisher<PoseStamped>("~/servol_tcp", rclcpp::SensorDataQoS());
     servo_accepted_ = create_publisher<PoseStamped>("~/servol_accepted", 1);
     servo_targets_ = create_subscription<PoseStamped>("~/servol_target", rclcpp::QoS(1),

@@ -3,7 +3,7 @@ from collections import deque
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Vector3Stamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
@@ -69,6 +69,11 @@ class TableGuard:
         return self.surface.height(xy) + clearance / self.surface.normal[2]
 
     def target(self, measured, delta, reference=None):
+        point, quaternion, _ = self.project(measured, delta, reference)
+        return point, quaternion
+
+    def project(self, measured, delta, reference=None):
+        """Return the guarded target and the upward correction after lead and XY limits."""
         start, orientation = components(measured)
         local, rotation = components(delta)
         if np.min(edge_clearances(start[:2], self.center, self.half, self.axes)) < 0:
@@ -92,10 +97,11 @@ class TableGuard:
         xy = self.axes @ (end[:2] - self.center)
         bound = self.half - self.margin
         end[:2] = self.center + self.axes.T @ np.clip(xy, -bound, bound)
+        before_z = end[2]
         end[2] = max(end[2], self.minimum_tcp_z(end[:2], goal_rotation))
         if len(self.tool) > 1 and np.linalg.norm(end - start) > MAX_TCP_SPEED / TRAINING_HZ + 1e-9:
             raise ValueError('Safe gripper clearance exceeds the ServoL lead limit')
-        return end, goal_rotation.as_quat()
+        return end, goal_rotation.as_quat(), float(end[2] - before_z)
 
 
 class ServoSafety(Node):
@@ -104,6 +110,7 @@ class ServoSafety(Node):
         self.guard = TableGuard(self.declare_parameter('workspace', [0.] * 8).value,
                                 self.declare_parameter('margin_m', .005).value,
                                 self.declare_parameter('tool_envelope', [0.] * 3).value)
+        self.corrections = self.create_publisher(Vector3Stamped, '/servol_safety/table_correction', 10)
         self.poses = deque(maxlen=64)
         self.last_command = -1
         self.accepted = None
@@ -139,7 +146,7 @@ class ServoSafety(Node):
                 delta, rotation = components(msg.pose)
                 if reference is None or np.any(delta) or rotation.magnitude() != 0.:
                     raise ValueError('ServoL hold needs a recent accepted target and a zero delta')
-            point, quat = self.guard.target(measured, msg.pose, reference)
+            point, quat, raise_m = self.guard.project(measured, msg.pose, reference)
             if hold:
                 target_point, target_rotation = components(reference)
                 angle = (target_rotation.inv() * Rotation.from_quat(quat)).magnitude()
@@ -159,6 +166,10 @@ class ServoSafety(Node):
             q.x, q.y, q.z, q.w = quat.tolist()
         self.pub.publish(target)
         self.last_command = stamp
+        if not hold and self.corrections.get_subscription_count():
+            correction = Vector3Stamped(header=target.header)
+            correction.vector.z = raise_m
+            self.corrections.publish(correction)
 
 
 def main():

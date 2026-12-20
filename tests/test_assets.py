@@ -16,7 +16,8 @@ class AssetTest(unittest.TestCase):
         joint = ET.parse(DESCRIPTION / 'urdf/ci05.urdf').find("joint[@name='joint6']/limit")
         config = yaml.safe_load((ROOT / 'src/iimt_ros2_driver/config/driver.yaml').read_text())
         limits = config['/iimt_ros2_driver']['ros__parameters']['limits']
-        for attr, key, value in [('lower', 'min_position', -math.pi/2), ('upper', 'max_position', math.pi/2)]:
+        roll = math.radians(95)
+        for attr, key, value in [('lower', 'min_position', -roll), ('upper', 'max_position', roll)]:
             self.assertEqual(float(joint.get(attr)), value)
             self.assertEqual(limits[key][5], value)
 

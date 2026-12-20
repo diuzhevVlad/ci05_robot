@@ -49,6 +49,7 @@ def manipulator(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument('foxglove', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('mode', default_value='hardware', choices=['hardware', 'mock']),
         DeclareLaunchArgument('enable_motion', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('camera', default_value='true', choices=['true', 'false']),
@@ -61,6 +62,6 @@ def generate_launch_description():
         OpaqueFunction(function=manipulator),
         Node(package='ci05_pick_place', executable='table_markers', output='screen'),
         Node(package='ci05_pick_place', executable='detect', output='screen'),
-        include('ci05_moveit_config', 'preview.launch.py', live='true',
+        include('ci05_moveit_config', 'preview.launch.py', live='true', foxglove=LaunchConfiguration('foxglove'),
                 condition=IfCondition(LaunchConfiguration('planning_preview'))),
     ])

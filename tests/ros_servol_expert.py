@@ -172,7 +172,7 @@ def main(no_contact, no_start_cube, no_start_target, no_target_glimpse, coarse_s
 
         node.create_timer(.04, sensors)
         try:
-            start('ros2','launch','ci05_moveit_config','bringup.launch.py','mode:=mock','camera:=false',
+            start('ros2','launch','ci05_moveit_config','bringup.launch.py','mode:=mock','camera:=false','foxglove:=false',
                   f'planning_preview:={str(record).lower()}','enable_servol:=true','enable_motion:=true')
             deadline = time.monotonic() + 15
             while not feedback and time.monotonic() < deadline:

@@ -29,15 +29,17 @@ def check_object(motion, point, height):
         raise ValueError('Object outside the calibrated tabletop')
 
 
-def starting_poses(motion):
+def starting_poses(motion, *, optional_target=False):
     node = motion.node
     since = node.get_clock().now().nanoseconds * 1e-9
+    target_deadline = time.monotonic() + 1.
 
     def observe():
         cube = node.fresh('/ci05_vision/cube', since)
         hint = node.fresh('/ci05_vision/approach_center', since)
         target = node.fresh('/ci05_vision/target', since)
-        if target is not None and (cube is not None or hint is not None):
+        if (cube is not None or hint is not None) and (
+                target is not None or (optional_target and time.monotonic() >= target_deadline)):
             return cube, hint, target
         return None
 
@@ -45,16 +47,18 @@ def starting_poses(motion):
         cube_msg, hint, target_msg = wait(observe, 4., 'Waiting for starting detections')
     except WaitTimeout as error:
         missing = []
-        if node.fresh('/ci05_vision/target', since) is None:
+        if not optional_target and node.fresh('/ci05_vision/target', since) is None:
             missing.append('target pose')
         if all(node.fresh('/ci05_vision/' + name, since) is None for name in ('cube', 'approach_center')):
             missing.append('cube pose or coarse cube center')
         detail = ' and '.join(missing) or 'cube and target detections at the same time'
         raise MissingSurveyDetection('Starting view: missing fresh ' + detail) from error
     cube, yaw = node.pose(cube_msg, 'cube') if cube_msg is not None else (node.approach_center(hint), None)
-    target, _ = node.pose(target_msg, 'target')
     check_object(motion, cube, CUBE / 2)
-    check_object(motion, target, 0.)
+    target = None
+    if target_msg is not None:
+        target, _ = node.pose(target_msg, 'target')
+        check_object(motion, target, 0.)
     return cube, yaw, target
 
 

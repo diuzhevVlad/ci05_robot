@@ -28,10 +28,18 @@ KDL::JntArray joints(const Joints &q) {
 }
 
 CartesianServo::CartesianServo(const std::string &urdf, const std::vector<std::string> &names,
-                               const std::vector<double> &workspace, double velocity_smoothing_s,
+                               const std::vector<double> &workspace, double wrist_min, double wrist_max,
+                               double velocity_smoothing_s,
                                const std::vector<double> &tool_envelope)
     : chain_(tcp_chain(urdf, names)), fk_(chain_), jac_solver_(chain_), table_(workspace),
-      velocity_smoothing_s_(velocity_smoothing_s) {
+      wrist_min_(wrist_min), wrist_max_(wrist_max), velocity_smoothing_s_(velocity_smoothing_s) {
+  // Leave half a degree for wrist tracking error. The driver still checks
+  // every command and feedback sample against the full configured limits.
+  constexpr double margin = 0.008726646259971648;
+  wrist_min_ += margin;
+  wrist_max_ -= margin;
+  if (!std::isfinite(wrist_min_) || !std::isfinite(wrist_max_) || wrist_min_ >= wrist_max_)
+    throw std::invalid_argument("Invalid ServoL wrist bounds");
   if (table_.size() != 8 || !std::all_of(table_.begin(), table_.end(), [](double v){return std::isfinite(v);})
       || table_[2] <= 0 || table_[3] <= 0)
     throw std::invalid_argument("Invalid ServoL table bounds");
@@ -165,7 +173,9 @@ std::optional<trajectory::Point> CartesianServo::step(const Joints &ref, const J
       continue;
     const double direction = dq[j] > 0. ? 1. : -1.;
     // Round the braking boundary toward the measurement.
-    const double bound = std::nextafter(measured[j] + direction * max_lead, measured[j]);
+    double bound = std::nextafter(measured[j] + direction * max_lead, measured[j]);
+    if (j == 5)
+      bound = direction > 0. ? std::min(bound, wrist_max_) : std::max(bound, wrist_min_);
     const double room = std::max(0., direction * (bound - ref[j]));
     const double dv = amax[j] * dt;
     // v*dt + v^2/(2*a) <= room, in a form stable near zero room.

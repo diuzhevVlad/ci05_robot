@@ -1,0 +1,21 @@
+trial,clip,start_5x,end_5x,result,review,automatic,trial_path
+1,S01,0.0,6.64,SUCCESS,confirmed,success,direct_006000/20261218_051909_056909/trial_001
+2,F03,6.64,11.24,FAIL,failure,failure,fast15_006000/20261218_062208_390479/trial_001
+3,S09,11.24,18.36,SUCCESS,visual placement,unknown,manual_target_006000/20261218_072926_087106/trial_002
+4,S04,18.36,26.62,SUCCESS,confirmed,success,direct20_006000/20261218_054227_380398/trial_004
+5,F05,26.62,40.24,FAIL,failure,failure,manual_target_006000/20261218_070617_200186/trial_001
+6,S06,40.24,49.42,SUCCESS,confirmed,success,direct5_006000/20261218_052352_607402/trial_002
+7,F01,49.42,55.46,FAIL,failure,failure,direct20_006000/20261218_054227_380398/trial_003
+8,E11,55.46,62.34,SUCCESS,interrupted after edge release,aborted,fast15_006000/20261218_064607_758719/trial_001
+9,S03,62.34,70.78,SUCCESS,confirmed,success,direct20_006000/20261218_054227_380398/trial_001
+10,F07,70.78,79.18,FAIL,failure,aborted,manual_target_006000/20261218_070617_200186/trial_005
+11,S07,79.18,91.84,SUCCESS,confirmed,success,manual_target_006000/20261218_072926_087106/trial_001
+12,F02,91.84,97.0,FAIL,failure,failure,fast15_006000/20261218_060700_926725/trial_001
+13,F06,97.0,110.82,FAIL,failure,failure,fast15_006000/20261218_064208_602843/trial_001
+14,S08,110.82,117.74,SUCCESS,visual placement,unknown,direct5_006000/20261218_053059_364955/trial_002
+15,S12,117.74,131.5,SUCCESS,on target after automatic timeout recovery,failure,fast15_006000/20261218_060700_926725/trial_002
+16,F04,131.5,145.12,FAIL,failure,failure,manual_target_006000/20261218_070617_200186/trial_004
+17,S10,145.12,151.42,SUCCESS,visual placement,unknown,manual_target_006000/20261218_072926_087106/trial_003
+18,S05,151.42,161.0,SUCCESS,confirmed,success,direct5_006000/20261218_052352_607402/trial_001
+19,F08,161.0,171.62,FAIL,failure,failure,direct5_006000/20261218_053059_364955/trial_001
+20,S02,171.62,177.86,SUCCESS,confirmed,success,direct20_006000/20261218_054227_380398/trial_002

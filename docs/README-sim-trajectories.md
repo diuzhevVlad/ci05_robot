@@ -1,6 +1,6 @@
 # CI-05 pick-and-place trajectory contract
 
-**Deliver one directory per simulated episode, in the same format as a real CI-05 episode after export.** Record wrist RGB, measured arm and gripper joint positions, timestamps, expert actions and episode metadata. The simulator can write these files directly. ROS, MCAP and Octo are optional on the recording machine.
+**Deliver one directory per simulated episode, in the same format as a real CI-05 episode after export.** Record wrist RGB, measured arm and gripper joint positions, timestamps, expert actions and episode metadata. The simulator can write these files directly. The recording machine can write the episode files without ROS or MCAP.
 
 ## 1. What to record
 
@@ -34,7 +34,7 @@ Keep simulated and real batches under separate roots so episode IDs remain uniqu
 
 At each tᵢ select the **latest frame with receipt time ≤ tᵢ**. For example, at 1.000 s, a frame captured at 0.995 s but delivered at 1.005 s is available only for a later decision. Render a frame before or at the first decision. If the selected frame is stale, keep its row and set `valid=False`. Deleting the row would change the time separation between observations. N actions require N+1 reference poses. Stop at the last complete interval.
 
-At each decision time independently select the most recently received arm and gripper samples with receipt time ≤ tᵢ. Sample both streams before or at the first decision. In Isaac read the actual articulation positions before applying the next action. Map DOFs by joint name, and map gripper feedback into the CI-05 master joint convention if the simulated mechanism uses a different coordinate. The hardware gripper driver approximates this angle as `1 - raw_position / 9000`. Carry the last available measurement through a gap and set its freshness mask according to its age. Octo uses valid RGB observations. TurboVLA requires `valid & joint_valid`; a stale or missing gripper sample contributes zero opening and a false freshness flag.
+At each decision time independently select the most recently received arm and gripper samples with receipt time ≤ tᵢ. Sample both streams before or at the first decision. In Isaac read the actual articulation positions before applying the next action. Map DOFs by joint name, and map gripper feedback into the CI-05 master joint convention if the simulated mechanism uses a different coordinate. The hardware gripper driver approximates this angle as `1 - raw_position / 9000`. Carry the last available measurement through a gap and set its freshness mask according to its age. SmolVLA uses valid RGB and arm joint observations. A stale or missing gripper sample contributes zero opening and a false freshness flag.
 
 On hardware the gripper driver timestamps the beginning of its serial read. Keep its receipt timestamp as well. The example planned episode below had 233 fresh arm observations and 53 fresh gripper observations at the 150 ms threshold. The masks reflect each episode's timing. Use the gripper freshness flag when the model consumes jaw feedback.
 
@@ -63,7 +63,7 @@ closed = (end_ns >= close_command_ns) & (end_ns < open_command_ns)
 action = np.column_stack((xyz, rotvec, closed)).astype(np.float32)
 ```
 
-Both deltas are expressed in the **starting TCP axes**. Rotation is an axis-angle vector whose norm is the angle in radians. The last value is the desired jaw state **at the end of the interval** (`0=open`, `1=close/keep closed`). Use the command issue timestamps for the label. Physical contact and jaw width describe the response. For example, closing at 1.050 s gives the row starting at 1.000 s a label of 1. Leave actions in physical units, at expert scale. The Octo gripper inversion, action normalization and experimental inference gain are downstream operations.
+Both deltas are expressed in the **starting TCP axes**. Rotation is an axis-angle vector whose norm is the angle in radians. The last value is the desired jaw state **at the end of the interval** (`0=open`, `1=close/keep closed`). Use the command issue timestamps for the label. Physical contact and jaw width describe the response. For example, closing at 1.050 s gives the row starting at 1.000 s a label of 1. Leave actions in physical units, at expert scale. The SmolVLA preprocessor normalizes these actions for training.
 
 **Geometry sanity check.** In this assembly, `gripper_tcp` is fixed at `(0, 0, 0.190)` m in `gripper_base`, with identical axes. The flange-to-`gripper_base` mount is `(0, 0, 0.057510)` m and +90° yaw. Test a pose whose TCP has +90° yaw in base. A +10 mm base-X translation must produce `[0, -0.010, 0]` in the action. A pure rotation about a stationary TCP must have zero translation. Reconstruct each next pose as `T_i @ D_i` and compare it to the simulator's commanded pose. These checks catch swapped axes, flange offsets and unit errors.
 
@@ -163,4 +163,4 @@ if "turn_observation" in meta:
     assert 0 <= i < n and turn["image"] == f"{r[i]}.png" and turn["valid"] == bool(valid[i])
 ```
 
-Also watch one episode through grasp, turn and release. Compare the action pose round-trip with the commanded path and inspect the RGB at the turn to verify the target is visible. Octo uses two valid RGB observations resized to 128 × 128 and predicts four actions. TurboVLA uses one 224 × 224 image, six arm angles, gripper position and freshness, and predicts twelve actions. Both resize the full wrist image with area interpolation. Deliver native images and individual 100 ms actions so the same preprocessing can be used for both sources. The existing hardware preparation CLI expects MCAP input. A simulator export starts at its PNG/NPZ stage.
+Also watch one episode through grasp, turn and release. Compare the action pose round-trip with the commanded path and inspect the RGB at the turn to verify the target is visible. The CI-05 SmolVLA checkpoint uses one 640 × 360 wrist RGB frame, six arm angles, gripper position and freshness, and predicts twelve actions. Deliver native images and individual 100 ms actions so the same preprocessing can be used for both sources. The existing hardware preparation CLI expects MCAP input. A simulator export starts at its PNG/NPZ stage.
